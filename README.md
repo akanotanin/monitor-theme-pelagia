@@ -20,12 +20,17 @@
 
 ## 预览
 
-| 探针列表（`Tab`） | 节点详情 |
-|:---:|:---:|
-| [![探针列表](preview-list.png?v=1)](preview-list.png) | [![节点详情](preview-detail.png?v=1)](preview-detail.png) |
+<p align="center">
+  <a href="preview-list.png"><img src="preview-list.png?v=1" width="420" alt="探针列表（Tab）"></a>
+  &nbsp;&nbsp;
+  <a href="preview-detail.png"><img src="preview-detail.png?v=1" width="420" alt="节点详情"></a>
+  <br>
+  <sub>探针列表（<code>Tab</code>）　·　节点详情</sub>
+</p>
 
 <p align="center">
-  <a href="preview-mobile.png"><img src="preview-mobile.png?v=1" width="190" alt="手机端探针列表"></a><br>
+  <a href="preview-mobile.png"><img src="preview-mobile.png?v=1" width="180" alt="手机端探针列表"></a>
+  <br>
   <sub>手机端：列表单列铺满，底部导航直达</sub>
 </p>
 
