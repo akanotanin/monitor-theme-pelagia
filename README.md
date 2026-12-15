@@ -20,19 +20,17 @@
 
 ## 预览
 
-<p align="center">
-  <a href="preview-list.png"><img src="preview-list.png?v=1" width="420" alt="探针列表（Tab）"></a>
-  &nbsp;&nbsp;
-  <a href="preview-detail.png"><img src="preview-detail.png?v=1" width="420" alt="节点详情"></a>
-  <br>
-  <sub>探针列表（<code>Tab</code>）　·　节点详情</sub>
-</p>
+| 首屏 · 真实地球 | 探针列表（`Tab`） |
+| --- | --- |
+| [![首屏](preview-home.png?v=1)](preview-home.png) | [![探针列表](preview-list.png?v=2)](preview-list.png) |
 
-<p align="center">
-  <a href="preview-mobile.png"><img src="preview-mobile.png?v=1" width="180" alt="手机端探针列表"></a>
-  <br>
-  <sub>手机端：列表单列铺满，底部导航直达</sub>
-</p>
+| 节点详情 · 资源 | 节点详情 · 网络延迟 |
+| --- | --- |
+| [![节点详情 · 资源](preview-detail.png?v=2)](preview-detail.png) | [![节点详情 · 网络延迟](preview-latency.png?v=1)](preview-latency.png) |
+
+| 手机端 · 探针列表 | 手机端 · 节点详情 |
+| --- | --- |
+| [![手机端探针列表](preview-mobile-list.png?v=1)](preview-mobile-list.png) | [![手机端节点详情](preview-mobile-detail.png?v=1)](preview-mobile-detail.png) |
 
 ## 能做什么
 
