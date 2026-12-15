@@ -86,6 +86,7 @@ def main() -> int:
     check("id = 'pg-news'" in s and "function tickerItems(" in s and "pg-nav-badge" in s and "function updateNavBadge(" in s, "probe event ticker + alert nav badge")
     check("function clusterHealth(" in s and "hlth-bad" in s and "function detailSummaryHtml(" in s and "延迟峰值" in s and "可用率" in s, "star health dots + detail probe summary")
     check("#news{display:none!important}" in s and "sp.textContent = '生态'" in s, "original chronicle hidden; 干预 renamed 生态")
+    check(".pg-summary{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 2px}" in s, "detail summary chips keep breathing room below facts grid")
     check("function cardFlow(" in s and "pg-pflow" in s and "本月流量" in s, "card traffic row under disk")
     check("Tab 探针列表" in s and "data-pghint-tab" in s, "bottom-right hint mentions Tab probe list")
     check("没有定位到城市，无法近地观察" in s and "clusterOfNode(node.id) ? '<button type=\"button\" class=\"pg-locate\"" in s, "round3 QA: no-geo nodes hide locate and explain on dive")

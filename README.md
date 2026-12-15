@@ -20,17 +20,19 @@
 
 ## 预览
 
+<p align="center"><sub>实拍演示界面（匿名节点名），点击图片可查看大图</sub></p>
+
 | 首屏 · 真实地球 | 探针列表（`Tab`） |
-| --- | --- |
-| [![首屏](preview-home.png?v=1)](preview-home.png) | [![探针列表](preview-list.png?v=2)](preview-list.png) |
+|:---:|:---:|
+| <a href="preview-home.png"><img src="preview-home.png?v=1" width="420" alt="首屏 · 真实地球"></a> | <a href="preview-list.png"><img src="preview-list.png?v=2" width="420" alt="探针列表（Tab）"></a> |
 
 | 节点详情 · 资源 | 节点详情 · 网络延迟 |
-| --- | --- |
-| [![节点详情 · 资源](preview-detail.png?v=2)](preview-detail.png) | [![节点详情 · 网络延迟](preview-latency.png?v=1)](preview-latency.png) |
+|:---:|:---:|
+| <a href="preview-detail.png"><img src="preview-detail.png?v=3" width="420" alt="节点详情 · 资源"></a> | <a href="preview-latency.png"><img src="preview-latency.png?v=2" width="420" alt="节点详情 · 网络延迟"></a> |
 
 | 手机端 · 探针列表 | 手机端 · 节点详情 |
-| --- | --- |
-| [![手机端探针列表](preview-mobile-list.png?v=1)](preview-mobile-list.png) | [![手机端节点详情](preview-mobile-detail.png?v=1)](preview-mobile-detail.png) |
+|:---:|:---:|
+| <a href="preview-mobile-list.png"><img src="preview-mobile-list.png?v=1" width="200" alt="手机端 · 探针列表"></a> | <a href="preview-mobile-detail.png"><img src="preview-mobile-detail.png?v=2" width="200" alt="手机端 · 节点详情"></a> |
 
 ## 能做什么
 
