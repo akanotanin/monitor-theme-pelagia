@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+    # Prose changes nothing a build or verifier can check.
+    paths-ignore: ["**.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]
+
+# A new push supersedes any run still in progress for the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The hub installs a released archive, never this repository's source: release.yml
+  # builds a tag here and publishes theme.tar.gz. This job proves a clean checkout
+  # rebuilds the same single-file theme and packages it reproducibly.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 构建与校验
+        run: |
+          python3 src/build.py
+          python3 tools/verify.py
+      - name: 打包可复现
+        run: |
+          python3 tools/pack.py
+          first=$(sha256sum release/theme.tar.gz | cut -d' ' -f1)
+          python3 tools/pack.py >/dev/null
+          second=$(sha256sum release/theme.tar.gz | cut -d' ' -f1)
+          echo "第一次 $first"
+          echo "第二次 $second"
+          test "$first" = "$second" || { echo "打包不可复现：两次 sha256 不同" >&2; exit 1; }

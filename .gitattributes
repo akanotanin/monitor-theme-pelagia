@@ -1,0 +1,7 @@
+# 统一用 LF：源码与数据里有大段中文文本，避免不同平台检出后整文件行尾翻转
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.svg binary
+*.tar.gz binary

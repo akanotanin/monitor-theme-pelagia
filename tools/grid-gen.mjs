@@ -1,0 +1,7 @@
+
+class W{constructor(x=0,y=0,z=0){this.x=x;this.y=y;this.z=z} addVectors(a,b){this.x=a.x+b.x;this.y=a.y+b.y;this.z=a.z+b.z;return this} normalize(){let l=Math.hypot(this.x,this.y,this.z);this.x/=l;this.y/=l;this.z/=l;return this}}
+function G2(){let s=[new W(0,1,0)],e=1/Math.sqrt(5);for(let n=0;n<10;n++){let i=(n%5+(n<5?0:.5))*(Math.PI*.4);s.push(new W(2*e*Math.sin(i),n<5?e:-e,2*e*Math.cos(i)))}s.push(new W(0,-1,0));let t=[];for(let n=0;n<5;n++){let i=1+n,r=1+(n+1)%5;t.push(0,i,r,i,i+5,r,r,i+5,r+5,11,r+5,i+5)}for(let n=0;n<+(process.env.GRID_LEVEL||5);n++){let o=function(c,l){let h=Math.min(c,l)*r+Math.max(c,l),u=i.get(h);return u===void 0&&(u=s.length,i.set(h,u),s.push(new W().addVectors(s[c],s[l]).normalize())),u},i=new Map,r=s.length,a=new Uint32Array(t.length*4);for(let c=0;c<t.length;c+=3){let l=t[c],h=t[c+1],u=t[c+2],d=o(l,h),f=o(h,u),m=o(u,l);a.set([l,d,m,h,f,d,u,m,f,d,f,m],c*4)}t=a}return{dir:s,tri:t}}
+function W2(s,e){let t=new Uint16Array(s*12),n=new Uint8Array(s);function i(o,a,c){let l=12*o+2*n[o]++;t[l]=a,t[l+1]=c}for(let o=0;o<e.length;o+=3){let a=e[o],c=e[o+1],l=e[o+2];i(a,c,l),i(c,l,a),i(l,a,c)}let r=[];for(let o=0;o<s;o++){let a=o*12,c=n[o],l=[t[a],t[a+1]];for(let h=2;h<c;h++)for(let u=a+2;u<a+2*c;u+=2)if(t[u]===l[h-1]){l.push(t[u+1]);break}r.push(l)}return r}
+const g=G2();
+const dirs=g.dir.map(v=>[+v.x.toFixed(7),+v.y.toFixed(7),+v.z.toFixed(7)]);
+process.stdout.write(JSON.stringify({dirs, tri:Array.from(g.tri)}));
