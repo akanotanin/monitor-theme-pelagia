@@ -366,6 +366,7 @@
       }
     } catch (e) { /* /api/me is a nicety; the page works without it */ }
     applyTitle();
+    applyBrandTitle();
     if (S.panel === 'about' || S.panel === 'help') renderPanel(false);
   }
 
@@ -390,13 +391,36 @@
     } catch (e) { /* keep the procedural names */ }
   }
 
+  function siteName() {
+    const fromMe = S.me && S.me.site_name ? String(S.me.site_name).trim() : '';
+    if (fromMe) return fromMe;
+    try { return String(localStorage.getItem(SITE_KEY) || '').trim(); } catch (e) { return ''; }
+  }
+
   function applyTitle() {
-    const site = (S.me && S.me.site_name) || (function () { try { return localStorage.getItem(SITE_KEY) || ''; } catch (e) { return ''; } })();
+    const site = siteName();
     const node = S.selected != null ? nodeById(S.selected) : null;
     const parts = [];
     if (node) parts.push(node.name);
     if (site) parts.push(site);
     document.title = parts.length ? parts.join(' · ') : '洄星 · PELAGIA';
+  }
+
+  /** Top-left brand text is the site title set in the hub (falls back to 洄星). */
+  function applyBrandTitle() {
+    const brand = document.getElementById('brand');
+    if (!brand) return;
+    const h1 = brand.querySelector('h1');
+    if (!h1) return;
+    const small = brand.querySelector('small');
+    if (small && small.parentNode) small.parentNode.removeChild(small);
+    const box = h1.parentElement;
+    if (box && box !== brand) box.classList.add('pg-bsite-box');
+    h1.classList.add('pg-bsite');
+    const title = siteName() || '洄星';
+    if (h1.textContent !== title) h1.textContent = title;
+    h1.title = title;
+    placeStatusPill();
   }
 
   /* ---------------- 3D beacons ---------------- */
@@ -3226,6 +3250,7 @@
 
     loadTransitions();
     decorateChrome();
+    applyBrandTitle();
     wireEvents(false);
     updateStatusPill();
     updateNavBadge();

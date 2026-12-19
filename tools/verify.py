@@ -80,6 +80,8 @@ def main() -> int:
     check("id = 'pg-probes'" not in s and "pg-dash-about" not in s, "top-bar list button & overlay admin link removed")
     check("function webgl2Available()" in s and "function initNo3d()" in s and "no3dNote.id = 'pg-no3d'" in s,
           "no-WebGL 2 fallback opens the probe list overlay directly")
+    check("function applyBrandTitle()" in s and "pg-bsite" in s and "function siteName()" in s and "applyBrandTitle();" in s,
+          "top-left brand shows the hub site title instead of fixed 洄星 / PELAGIA")
     check("no3dNote.hidden = open" in s and "body.pg-no3d #space" in s, "no-WebGL fallback hides the 3D page and keeps a reopen note")
     check("S.listFilter" not in s and "(a.online && a.metrics) ? 0 : 1" in s and "fleetHealth" not in s and "pg-rail" not in s and "pg-flat" not in s,
           "1.0.1 probe list order kept; 1.1.0 fleet rail / risk filter / flat board removed")
