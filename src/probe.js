@@ -2731,7 +2731,7 @@
     });
     const placed = new Set();
     let html = '';
-    // Disambiguate duplicate short names across cities: V.PS → V.PS·SanJose / V.PS·Tokyo.
+    // Disambiguate duplicate short names across cities: <short> → <short>·<City>.
     const shortSeen = {};
     for (const k of hh.nodes) { const s = nodeShortName(k.node); shortSeen[s] = (shortSeen[s] || 0) + 1; }
     function chip(k, cityPref) {
