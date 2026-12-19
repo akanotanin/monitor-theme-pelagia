@@ -102,5 +102,5 @@ jobs:
           gh release create "$TAG"
           release/theme.tar.gz release/theme.tar.gz.sha256
           --verify-tag
-          --title "pelagia ${TAG} · 洄星"
+          --title "$TAG"
           --notes-file "$NOTES"

@@ -138,18 +138,6 @@ def patch_hooks(js: str) -> str:
     )
 
 
-def patch_clock(js: str) -> str:
-    """Decouple the camera's automatic orbit from the evolution clock.
-
-    The base app only advances the azimuth while the world is running
-    (`S && !K.paused && (h += ce * .02)` inside the view update), so pausing the
-    evolution clock also froze the camera. 1.1.0 splits the two clocks: pausing
-    the planet (space / 演化 popover) leaves the camera orbit alone; reduced
-    motion stops the orbit explicitly from probe.js via `view.auto = false`.
-    """
-    return must_replace(js, "S&&!K.paused&&(h+=ce*.02)", "S&&(h+=ce*.02)")
-
-
 def extract_inline_script(html: str) -> tuple[int, int, str]:
     boot = html.find('<div id="boot">')
     if boot < 0:
@@ -214,7 +202,6 @@ def main() -> None:
         js2 = patch_species_density(js2)
     js2 = patch_terrain(js2)
     js2 = patch_hooks(js2)
-    js2 = patch_clock(js2)
 
     css = (HERE / "probe.css").read_text(encoding="utf-8") if (HERE / "probe.css").exists() else ""
     probe = (HERE / "probe.js").read_text(encoding="utf-8") if (HERE / "probe.js").exists() else ""

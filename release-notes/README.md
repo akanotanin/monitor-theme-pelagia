@@ -1,7 +1,7 @@
 # 发布说明
 
 每个版本一份 `release-notes/<tag>.md`，与 tag 一起入仓。`.github/workflows/release.yml`
-发布时读取它（`gh release create --title "pelagia ${TAG} · 洄星" --notes-file …`），
+发布时读取它（`gh release create --title "${TAG}" --notes-file …`），
 缺稿会直接失败，不会把一行 compare 链接顶到 Latest。
 
 ## 写法
@@ -24,7 +24,7 @@
    python3 tools/pack.py >/dev/null && sha256sum release/theme.tar.gz
    ```
 
-3. 预览图用 `tools/make_previews.py` 导出，README 里的 `?v=` 同步 +1。
+3. 预览图有变动时，README 里的 `?v=` 同步 +1。
 
 ## 打 tag 后
 
