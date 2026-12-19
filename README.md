@@ -1,4 +1,4 @@
-<h1 align="center">pelagia · 洄星</h1>
+<h1 align="center">pelagia</h1>
 
 <p align="center"><strong>把机群做成一台会呼吸的 3D 探针：谁异常、什么原因、多严重、数据多新，首屏先看见。</strong></p>
 
