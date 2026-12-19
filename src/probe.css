@@ -272,7 +272,7 @@ body.pg-no3d #space,body.pg-no3d #boot,body.pg-no3d #hud{display:none!important}
 #pg-no3d button:hover{border-color:rgba(243,217,157,.55);color:#fff6dd}
 /* 左上角：金色标识 + hub 站点标题（原作固定的 洄星 / PELAGIA 字样改由这里显示） */
 #brand small{display:none!important}
-#brand .pg-bsite-box{min-width:0;max-width:min(44vw,520px)}
+#brand .pg-bsite-box{min-width:0;max-width:min(44vw,520px,calc(100vw - 410px))}
 #brand h1.pg-bsite{font-size:26px;letter-spacing:1px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:700px){
   #brand .pg-bsite-box{max-width:calc(100vw - 276px)}

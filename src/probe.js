@@ -360,9 +360,12 @@
       const d = await api('/me', 12000);
       if (d && typeof d === 'object') {
         S.me = d;
-        if (d.site_name) {
-          try { localStorage.setItem(SITE_KEY, d.site_name); } catch (e) { /* ignore */ }
-        }
+        const hasSn = Object.prototype.hasOwnProperty.call(d, 'site_name');
+        const sn = hasSn && d.site_name != null ? String(d.site_name).trim() : '';
+        try {
+          if (sn) localStorage.setItem(SITE_KEY, sn);
+          else if (hasSn) localStorage.removeItem(SITE_KEY);
+        } catch (e) { /* ignore */ }
       }
     } catch (e) { /* /api/me is a nicety; the page works without it */ }
     applyTitle();
@@ -2886,7 +2889,7 @@
     S.detail.nodeId = null; S.detail.data = null; S.detail.status = 'idle'; S.detail.reqId++;
     S.detail.ping = null; S.detail.pingReq++;
     setListVisible(false);
-    const b = document.getElementById('explore');
+    const b = S.no3d && no3dNote ? no3dNote.querySelector('button') : document.getElementById('explore');
     if (b) { try { b.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
     if (wasDetail) clearSelection();
   }
@@ -3361,7 +3364,7 @@
     no3dNote = document.createElement('div');
     no3dNote.id = 'pg-no3d';
     no3dNote.innerHTML = '<b>3D 星球没有启动</b>' +
-      '<p>当前浏览器不支持 WebGL 2，已直接打开探针列表；节点状态与读数照常读取。</p>' +
+      '<p>当前浏览器不支持 WebGL 2，已改用探针列表展示；节点状态与读数仍可正常读取。</p>' +
       '<button type="button">打开探针列表</button>';
     no3dNote.hidden = true;
     const openBtn = no3dNote.querySelector('button');

@@ -1,14 +1,18 @@
-"""Generate real-Earth heights for 洄星 PELAGIA's 10,242-cell geodesic grid.
+"""Generate real-Earth heights for 洄星 PELAGIA's geodesic planet grids.
+
+Usage: python3 tools/earth_terrain.py [grid-name] [output-prefix]
+  default: grid-k6.json earth-h-k6   (40,962 cells, embedded in the theme)
+  also:    grid.json    earth-h      (10,242 cells, k5 fallback asset)
 
 Inputs (build/):
-  grid.json          directions + triangle indices of the planet grid (from the work's own G2())
-  land110m.geojson   Natural Earth 1:110m land polygons (mask)
-  earthbump1k.jpg    global relief raster (grayscale, land only) for relative elevation
+  grid-*.json / grid.json   directions + triangle indices of the planet grid (from the work's own G2())
+  land110m.geojson          Natural Earth 1:110m land polygons (per-cell point-in-polygon mask)
+  earthbump1k.jpg           global relief raster (grayscale, land only) for relative elevation
 
 Outputs (build/):
-  earth-h.json       { "n": 10242, "h": [ ... ] }  heights in the work's own [-1.39, 1.59] range
-  earth-h.b64.txt    base64(LE Float32Array(10242)) ready to embed
-  earth-verify.png   equirect check map: land/ocean + heights
+  <prefix>.json             { "n": N, "h": [ ... ] }  heights in the work's own [-1.39, 1.59] range
+  <prefix>.b64.txt          base64(LE Float32Array(N)) ready to embed
+  <prefix>-verify.png       equirect check map: land/ocean + heights
 """
 from __future__ import annotations
 

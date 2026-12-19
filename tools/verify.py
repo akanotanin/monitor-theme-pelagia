@@ -97,7 +97,13 @@ def main() -> int:
           "no-WebGL 2 fallback opens the probe list overlay directly")
     check("function applyBrandTitle()" in s and "pg-bsite" in s and "function siteName()" in s and "applyBrandTitle();" in s,
           "top-left brand shows the hub site title instead of fixed 洄星 / PELAGIA")
+    check("#brand .pg-bsite-box{min-width:0;max-width:min(44vw,520px,calc(100vw - 410px))}" in s,
+          "long site titles stay clear of the top-right toolbar at 701px+")
     check("no3dNote.hidden = open" in s and "body.pg-no3d #space" in s, "no-WebGL fallback hides the 3D page and keeps a reopen note")
+    check("S.no3d && no3dNote ? no3dNote.querySelector('button') : document.getElementById('explore')" in s and
+          "已改用探针列表展示" in s, "no-WebGL close returns focus to the reopen note button")
+    check("hasOwnProperty.call(d, 'site_name')" in s and "else if (hasSn) localStorage.removeItem(SITE_KEY)" in s,
+          "cached site title clears when the hub empties site_name")
     check("S.listFilter" not in s and "(a.online && a.metrics) ? 0 : 1" in s and "fleetHealth" not in s and "pg-rail" not in s and "pg-flat" not in s,
           "1.0.1 probe list order kept; 1.1.0 fleet rail / risk filter / flat board removed")
     check("wasNode && !(opts && opts.keepSelection)" in s and "const wasDetail = S.listView === 'detail'" in s and "IC.info" in s, "deselect on closing node panel/detail card; distinct about icon")
@@ -149,12 +155,27 @@ def main() -> int:
     for word in ["innerHTML =", "localStorage"]:
         pass  # expected in the original app + probe layer; nothing to assert here
 
-    pv = ROOT / "preview.png"
-    if pv.exists():
+    preview_sizes = {
+        "preview.png": (2880, 1800),
+        "preview-home.png": (2880, 2200),
+        "preview-list.png": (2880, 2200),
+        "preview-detail.png": (2880, 2200),
+        "preview-latency.png": (2880, 2200),
+        "preview-mobile-list.png": (780, 1688),
+        "preview-mobile-detail.png": (780, 1688),
+    }
+    for name, want in preview_sizes.items():
+        pv = ROOT / name
+        if not pv.exists():
+            check(False, f"{name} exists")
+            continue
         head = pv.read_bytes()[:24]
         w = int.from_bytes(head[16:20], "big")
         h = int.from_bytes(head[20:24], "big")
-        check((w, h) == (2880, 1800), f"preview.png is 1440x900 @2x (got {w}x{h})")
+        check((w, h) == want, f"{name} is {want[0]}x{want[1]} (got {w}x{h})")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for ref in sorted(set(re.findall(r'(?:src|href)="(preview[^"?#]+)', readme))):
+        check((ROOT / ref).exists(), f"README image reference exists: {ref}")
 
     tgz = ROOT / "release" / "theme.tar.gz"
     if tgz.exists():

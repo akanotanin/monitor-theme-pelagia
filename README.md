@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="preview.png?v=2" width="880" alt="pelagia · 洄星 —— 真实地球上的探针主题">
+  <img src="preview.png?v=3" width="880" alt="pelagia · 洄星 —— 真实地球上的探针主题">
 </p>
 
 每台服务器是一枚落在**真实城市**上的星标：首屏就能读到在线数、平均延迟和正在发生的事；点开星标或按 `Tab`，熟悉的数据面板就在星球上摊开。
@@ -24,15 +24,15 @@
 
 | 首屏 · 真实地球 | 探针列表（`Tab`） |
 |:---:|:---:|
-| <a href="preview-home.png"><img src="preview-home.png?v=1" width="420" alt="首屏 · 真实地球"></a> | <a href="preview-list.png"><img src="preview-list.png?v=2" width="420" alt="探针列表（Tab）"></a> |
+| <a href="preview-home.png"><img src="preview-home.png?v=2" width="420" alt="首屏 · 真实地球"></a> | <a href="preview-list.png"><img src="preview-list.png?v=3" width="420" alt="探针列表（Tab）"></a> |
 
 | 节点详情 · 资源 | 节点详情 · 网络延迟 |
 |:---:|:---:|
-| <a href="preview-detail.png"><img src="preview-detail.png?v=3" width="420" alt="节点详情 · 资源"></a> | <a href="preview-latency.png"><img src="preview-latency.png?v=2" width="420" alt="节点详情 · 网络延迟"></a> |
+| <a href="preview-detail.png"><img src="preview-detail.png?v=4" width="420" alt="节点详情 · 资源"></a> | <a href="preview-latency.png"><img src="preview-latency.png?v=3" width="420" alt="节点详情 · 网络延迟"></a> |
 
 | 手机端 · 探针列表 | 手机端 · 节点详情 |
 |:---:|:---:|
-| <a href="preview-mobile-list.png"><img src="preview-mobile-list.png?v=1" width="200" alt="手机端 · 探针列表"></a> | <a href="preview-mobile-detail.png"><img src="preview-mobile-detail.png?v=2" width="200" alt="手机端 · 节点详情"></a> |
+| <a href="preview-mobile-list.png"><img src="preview-mobile-list.png?v=2" width="200" alt="手机端 · 探针列表"></a> | <a href="preview-mobile-detail.png"><img src="preview-mobile-detail.png?v=3" width="200" alt="手机端 · 节点详情"></a> |
 
 ## 能做什么
 
