@@ -189,6 +189,11 @@ def main() -> None:
     n = raw["n"]
     comps = raw["comps"]
     ids = struct.unpack("<%dH" % n, base64.b64decode(raw["cellCompB64"]))
+    # regions-raw came from the old runtime (whose heights were distorted by the app's
+    # Hg flood-fill); use the corrected per-cell real-Earth heights to decide land vs sea.
+    hjson = json.load(open(BUILD / "earth-h-k6.json", encoding="utf-8"))
+    assert len(hjson["h"]) == n
+    cell_land = [float(x) > 0.0 for x in hjson["h"]]
     cell_lat = [0.0] * n
     cell_lon = [0.0] * n
     for i, d in enumerate(dirs):
@@ -348,13 +353,17 @@ def main() -> None:
     for i in range(n):
         cid = ids[i]
         comp = comps[cid]
-        if comp["land"]:
+        if cell_land[i]:
             nm = cell_land_name(i, comp)
+            if not nm:
+                nm = comp_default[cid]
+                fallback_count += 1
         else:
             nm = cell_sea_name(i)
-        if not nm:
-            nm = comp_default[cid]
-            fallback_count += 1
+            if not nm:
+                f = nearest(marine, cell_lat[i], cell_lon[i])
+                nm = f["label"] if f else comp_default[cid]
+                fallback_count += 1
         cell_name[i] = nm
 
     cell_ids = [vid(nm) for nm in cell_name]
@@ -369,7 +378,7 @@ def main() -> None:
     # preview + spot checks
     with open(BUILD / "placenames-preview.txt", "w", encoding="utf-8") as fh:
         for i in range(n):
-            fh.write("%5d %6.1f %7.1f %s %s\n" % (i, cell_lat[i], cell_lon[i], "L" if comps[ids[i]]["land"] else "S", cell_name[i]))
+            fh.write("%5d %6.1f %7.1f %s %s\n" % (i, cell_lat[i], cell_lon[i], "L" if cell_land[i] else "S", cell_name[i]))
 
     def at(lat, lon):
         r = math.pi / 180
@@ -382,6 +391,8 @@ def main() -> None:
         "yellow-sea": (36.0, 123.5), "korea-bay": (39.2, 124.2), "east-china-sea": (29.5, 125.0),
         "taiwan-strait": (24.5, 119.5), "south-china-sea": (16.9, 115.4), "sea-of-japan": (38.0, 135.0),
         "madagascar": (-19.4, 46.7), "sahara": (23.0, 10.0),
+        "south-pacific-empty": (-23.8, -128.6), "antarctica": (-80.0, 0.0),
+        "west-antarctica": (-75.0, -120.0), "new-zealand": (-41.3, 172.7),
     }.items():
         print(label, "->", at(la, lo))
     from collections import Counter

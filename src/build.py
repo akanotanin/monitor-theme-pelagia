@@ -117,16 +117,22 @@ def patch_terrain(js: str) -> str:
     )
     js = must_replace(js, "function Wg(s){", helper + "function Wg(s){")
 
-    # replace the procedural quantile remap of heights with the real-Earth height field
+    # Replace the procedural quantile remap AND the post-processing that rewrites
+    # heights (Hg flood-fill / land erosion / second Hg+Gg pass) with the real-Earth
+    # height field, then recompute flow routing (Gg) on those exact heights.  Leaving
+    # Hg in place raised ~5.8k real-Earth cells (and turned 113 ocean cells in the
+    # South Pacific into land).
     start = js.find("let L=t.slice().sort(),P=L[Math.floor(e*.57)],F=L[Math.floor(e*.85)]-P;")
     if start < 0:
         raise SystemExit("terrain: quantile block start not found")
-    end = js.find("Hg(s),Gg(s);", start)
-    if end < 0:
-        raise SystemExit("terrain: Hg(s),Gg(s) end marker not found")
-    old_block = js[start:end]
+    soil_marker = "for(let D=0;D<e;D++){let V=0,Y=o[D];for(let k of i[D])V+=Math.abs(t[k]-t[D])"
+    soil = js.find(soil_marker, start)
+    if soil < 0:
+        raise SystemExit("terrain: soil-pass marker not found")
+    old_block = js[start:soil]
     assert "t[D]=H[V-1]+Y*(H[V]-H[V-1])" in old_block, "unexpected terrain block content"
-    js = js[:start] + "t.set(PGT());" + js[end:]
+    assert "if(r[D]>=0&&t[D]>0){let V=Math.min(.095,o[D]*.135)" in old_block, "terrain erosion block missing"
+    js = js[:start] + "t.set(PGT());Gg(s);" + js[soil:]
     return js
 
 

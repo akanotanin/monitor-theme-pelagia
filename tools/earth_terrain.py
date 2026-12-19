@@ -21,7 +21,7 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -50,40 +50,51 @@ def rgb_terrain(land: np.ndarray, h: np.ndarray) -> Image.Image:
     return Image.fromarray(img).resize((2048, 1024), Image.NEAREST)
 
 
-def raster_land_mask(W: int = 4096, H: int = 2048) -> np.ndarray:
+def load_land_polys():
+    """Natural Earth 1:110m land polygons as raw lon/lat rings.
+
+    The Antarctica ring is closed along the south-pole edge (180,-90)->(-180,-90),
+    so a plain equirectangular point-in-polygon test works for every ring, including
+    the dateline (no unwrap / rasterisation needed).
+    """
     geo = json.loads((B / "land110m.geojson").read_text(encoding="utf-8"))
-    mask = Image.new("L", (W, H), 0)
-    dr = ImageDraw.Draw(mask)
-
-    def unwrap(ring):
-        out = []
-        prev = None
-        for lon, lat in ring:
-            if prev is not None:
-                while lon - prev > 180:
-                    lon -= 360
-                while lon - prev < -180:
-                    lon += 360
-            out.append((lon, lat))
-            prev = lon
-        return out
-
+    polys = []
     for feat in geo["features"]:
         g = feat["geometry"]
-        polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
-        for poly in polys:
-            for ri, ring in enumerate(poly):
-                pts = unwrap([(c[0], c[1]) for c in ring])
-                lons = [p[0] for p in pts]
-                cx = sum(lons) / len(lons)
-                # draw on the nearest wrap copy (covers antimeridian-crossing rings)
-                for shift in (-360, 0, 360):
-                    lx = lons[0] + shift
-                    if lx < -200 or lx > 200:
-                        continue
-                    xy = [(((lon + shift) + 180) / 360 * W, (90 - lat) / 180 * H) for lon, lat in pts]
-                    dr.polygon(xy, fill=255 if ri == 0 else 0)
-    return np.asarray(mask) > 127
+        parts = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"] if g["type"] == "MultiPolygon" else []
+        for poly in parts:
+            if not poly:
+                continue
+            outer = [(float(p[0]), float(p[1])) for p in poly[0]]
+            holes = [[(float(p[0]), float(p[1])) for p in ring] for ring in poly[1:]]
+            xs = [p[0] for p in outer]
+            ys = [p[1] for p in outer]
+            polys.append((outer, holes, (min(xs), min(ys), max(xs), max(ys))))
+    return polys
+
+
+def point_in_ring(x: float, y: float, ring) -> bool:
+    inside = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-18) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def land_mask_at(lons: np.ndarray, lats: np.ndarray, polys) -> np.ndarray:
+    land = np.zeros(len(lons), dtype=bool)
+    for i, (x, y) in enumerate(zip(lons, lats)):
+        for outer, holes, (minx, miny, maxx, maxy) in polys:
+            if x < minx or x > maxx or y < miny or y > maxy:
+                continue
+            if point_in_ring(x, y, outer) and not any(point_in_ring(x, y, h) for h in holes):
+                land[i] = True
+                break
+    return land
 
 
 def main() -> None:
@@ -99,13 +110,11 @@ def main() -> None:
     lon = np.degrees(np.arctan2(DIRS[:, 0], DIRS[:, 2]))
     lat = np.degrees(np.arcsin(np.clip(DIRS[:, 1], -1, 1)))
 
-    # ---- land mask from Natural Earth polygons (rasterised at 4096x2048) ----
-    W, H = 4096, 2048
-    mask = raster_land_mask(W, H)
-    px = np.clip(((lon + 180) / 360 * W).astype(int), 0, W - 1)
-    py = np.clip(((90 - lat) / 180 * H).astype(int), 0, H - 1)
-    land = mask[py, px]
+    # ---- land mask from Natural Earth polygons (per-cell point-in-polygon) ----
+    land = land_mask_at(lon, lat, load_land_polys())
     print(f"land cells {land.sum()} / {n} = {land.mean()*100:.1f}% (Earth's real land ≈ 29.2%)")
+    ant = lat < -60
+    print(f"Antarctica (south of 60S): {land[ant].mean()*100:.1f}% land of {int(ant.sum())} cells")
 
     # ---- elevation raster (bilinear) ----
     bump = np.asarray(Image.open(B / "earthbump1k.jpg").convert("L"), dtype=np.float64)
@@ -151,9 +160,10 @@ def main() -> None:
     rng = np.random.default_rng(1999)
     h = np.zeros(n, dtype=np.float64)
 
-    # ocean: rank by distance (shallow near coasts), map through the work's ocean breakpoints
+    # ocean: BFS distance from the coast; shallow near the coast -> close to 0,
+    # open ocean -> the deep end (-1.39).  (Rank must be reversed: far coast = deepest.)
     o_depth = dist[ocean_idx].astype(float) + rng.uniform(0, 0.45, len(ocean_idx))
-    o_rank = o_depth.argsort().argsort() / max(1, len(ocean_idx) - 1)
+    o_rank = 1.0 - o_depth.argsort().argsort() / max(1, len(ocean_idx) - 1)
     ocean_B = [b / B_ALL[5] for b in B_ALL[:6]]
     h[ocean_idx] = np.interp(o_rank, ocean_B, H_ALL[:6])
 

@@ -9,8 +9,10 @@ Checks the shipped artifact, the manifest and the public-repo hygiene rules:
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
+import struct
 import sys
 import tarfile
 from pathlib import Path
@@ -47,8 +49,21 @@ def main() -> int:
     check('id="pg-probe"' in s, "probe layer script is present")
     check("window.__pg=" in s, "app exposes window.__pg hook")
     check("t.set(PGT())" in s, "terrain generator is replaced by the real-Earth field")
-    check(s.count('atob("') == 1 and len(re.search(r'atob\("([A-Za-z0-9+/=]+)"\)', s).group(1)) == 218464,
+    b64m = re.search(r'atob\("([A-Za-z0-9+/=]+)"\)', s)
+    okb64 = bool(b64m) and len(b64m.group(1)) == 218464
+    check(s.count('atob("') == 1 and okb64,
           "embedded earth height field is 40,962 x float32 (218,464 base64 chars)")
+    raw = base64.b64decode(b64m.group(1)) if okb64 else b""
+    hs = struct.unpack("<%df" % (len(raw) // 4), raw)
+    land_n = sum(1 for x in hs if x > 0)
+    check(len(hs) == 40962 and 11700 <= land_n <= 12000, f"real-Earth land cells ~29% ({land_n}/40962)")
+    check(len(hs) == 40962 and hs[440] > 0.5 and hs[26862] < -1.0, "west Antarctica is land; South Pacific (24S 128.5W) is deep ocean")
+    check(len(hs) == 40962 and hs[1124] > -0.1, "coastal ocean is shallow (near-coast height close to sea level)")
+    check("Hg(s),Gg(s);" not in s and "t.set(PGT());Gg(s);" in s,
+          "real-Earth heights applied after procedural Hg/erosion passes are removed")
+    pn = json.loads((ROOT / "assets" / "placenames.json").read_text(encoding="utf-8"))
+    pids = struct.unpack("<%dH" % pn["n"], base64.b64decode(pn["cellIdsB64"]))
+    check(pn["names"][pids[26862]] == "太平洋", "South Pacific 24S 128.5W named 太平洋 (not 新西兰)")
     check("for(let n=0;n<6;n++){let o=function(c,l){" in s, "grid subdivided to 40,962 cells")
     check("let c=96,l=c*c,h=new Uint16Array(6*l);" in s, "voxel seed map scaled for 40,962 cells")
     check("r=new Uint32Array(s.tri.length*4)" in s, "hydro mesh indices widened to Uint32")
