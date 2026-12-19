@@ -2,7 +2,7 @@
   "name": "pelagia",
   "short": "pelagia",
   "description": "把真实地球做成机群状态的读数面：首屏先报哪座城/哪台机器异常、丢包与延迟最差值、数据几秒前更新；每台服务器是一枚落在真实城市上的健康星标，异常永不出画，详情有三网延迟与资源曲线。",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "akanotanin",
   "url": "https://github.com/akanotanin/monitor-theme-pelagia"
 }

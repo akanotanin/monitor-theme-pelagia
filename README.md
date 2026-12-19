@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="preview.png?v=4" width="880" alt="pelagia · 洄星首屏：状态台显示「2 城异常 · 3 台异常 · 7/7 在线」，机群条列出全部节点">
+  <img src="preview.png?v=5" width="880" alt="pelagia · 洄星首屏：状态台显示「2 城异常 · 3 台异常 · 7/7 在线」，机群条列出全部节点">
 </p>
 
 <p align="center"><sub>演示数据：匿名节点名与合成指标，异常为夹具。</sub></p>
@@ -22,19 +22,19 @@ pelagia 先把**机群状态**放在首屏：哪座城、哪台机器异常，�
 
 | 全部正常 | 预警 |
 |:---:|:---:|
-| <a href="preview-allgreen.png"><img src="preview-allgreen.png?v=2" width="420" alt="全部正常：状态台写「全部正常 · 7/7 在线」"></a> | <a href="preview-alerts.png"><img src="preview-alerts.png?v=2" width="420" alt="预警面板：当前异常、近 24 小时在线与资源、到期提醒、现场记录"></a> |
+| <a href="preview-allgreen.png"><img src="preview-allgreen.png?v=3" width="420" alt="全部正常：状态台写「全部正常 · 7/7 在线」"></a> | <a href="preview-alerts.png"><img src="preview-alerts.png?v=3" width="420" alt="预警面板：当前异常、近 24 小时在线与资源、到期提醒、现场记录"></a> |
 
 | 探针列表 | 节点详情 |
 |:---:|:---:|
-| <a href="preview-list.png"><img src="preview-list.png?v=4" width="420" alt="探针列表：按风险排序，异常卡片带原因徽标，可只看异常"></a> | <a href="preview-detail.png"><img src="preview-detail.png?v=5" width="420" alt="节点详情：九格读数、探测概览与资源曲线"></a> |
+| <a href="preview-list.png"><img src="preview-list.png?v=5" width="420" alt="探针列表：按风险排序，异常卡片带原因徽标，可只看异常"></a> | <a href="preview-detail.png"><img src="preview-detail.png?v=6" width="420" alt="节点详情：九格读数、探测概览与资源曲线"></a> |
 
 | 探针场 | 无 WebGL 列表模式 |
 |:---:|:---:|
-| <a href="preview-field.png"><img src="preview-field.png?v=2" width="420" alt="B-lite 探针场：东京近地视图里的星标与标签"></a> | <a href="preview-flat.png"><img src="preview-flat.png?v=2" width="420" alt="无 WebGL 2 时的列表模式：机群状态与节点卡片照常可用"></a> |
+| <a href="preview-field.png"><img src="preview-field.png?v=3" width="420" alt="B-lite 探针场：东京近地视图里的星标与标签"></a> | <a href="preview-flat.png"><img src="preview-flat.png?v=3" width="420" alt="无 WebGL 2 时的列表模式：机群状态与节点卡片照常可用"></a> |
 
 | 移动端首屏 |
 |:---:|
-| <a href="preview-mobile-home.png"><img src="preview-mobile-home.png?v=2" width="220" alt="390×844 移动端首屏：状态台、异常条、机群条与预警角标"></a> |
+| <a href="preview-mobile-home.png"><img src="preview-mobile-home.png?v=3" width="220" alt="390×844 移动端首屏：状态台、异常条、机群条与预警角标"></a> |
 
 ## 功能
 

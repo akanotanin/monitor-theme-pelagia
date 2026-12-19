@@ -46,7 +46,7 @@ def main() -> int:
         check(k in meta and isinstance(meta[k], str), f"theme.json has string field {k}")
     check(meta.get("short") == "pelagia", "theme.json short == pelagia (dir name)")
     check(re.fullmatch(r"\d+\.\d+\.\d+", meta.get("version", "")) is not None, "theme.json version is x.y.z")
-    check(meta.get("version") == "1.1.0", "theme.json version is 1.1.0")
+    check(meta.get("version") == "1.1.1", "theme.json version is 1.1.1")
     url = meta.get("url", "")
     check(url == "" or url.startswith("https://github.com/"), "theme.json url empty or a github repo")
     check("config" not in meta, "theme declares no config (zero settings)")
@@ -289,6 +289,27 @@ def main() -> int:
         check(needle in s, f"1.1.0 CSS: {what}")
     check("#pg-news{display:none}" not in s, "old mobile rule hiding #pg-news removed")
     check("#pg-status{display:none}" not in s, "status bar never hidden on mobile")
+
+    # ---- 1.1.1 real-preview / 30-node hardening ----
+    for needle, what in [
+        ("pg-bar-many", "mobile single-row rail for >10 nodes"),
+        ("function netKind(", "empty-state classifier (pending/fresh/noprobe/nodata)"),
+        ("function tickerBody(", "ticker copy without duplicated reason prefix"),
+        ("function clusterReasonText(", "cluster reason picks a same-severity reason"),
+        ("function placeStatusPill(", "status pill avoids side panels by measured overlap"),
+        ("function edgeBounds(", "edge indicators bounded by chrome & labels"),
+        ("function hasCJK(", "Chinese node names use Chinese city labels"),
+        ("等待首次上报", "fresh node copy"),
+        ("未分配探测", "no-probe copy"),
+        ("上次上报", "offline ticker copy (上次上报)"),
+    ]:
+        check(needle in s, f"1.1.1: {what}")
+    for needle, what in [
+        ("#pg-bar.pg-bar-many", "large-fleet mobile rail grid"),
+        ("flex:0 0 auto;min-width:0;max-width:340px", "ticker keeps width beside rail"),
+        ("-webkit-line-clamp:2", "status wraps to two lines"),
+    ]:
+        check(needle in s, f"1.1.1 CSS: {what}")
 
     # ---- previews ----
     pv = ROOT / "preview.png"
