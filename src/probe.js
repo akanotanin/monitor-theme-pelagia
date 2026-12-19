@@ -55,6 +55,72 @@
     const m = histStepMin(pts);
     return m >= 60 ? (m % 60 === 0 ? (m / 60) + ' 小时' : m + ' 分钟') : m + ' 分钟';
   }
+  function fmtAgeSec(sec) {
+    if (sec == null || !isFinite(sec)) return '';
+    if (sec < 60) return Math.max(1, Math.round(sec)) + ' 秒前';
+    if (sec < 3600) return Math.round(sec / 60) + ' 分钟前';
+    return Math.round(sec / 3600) + ' 小时前';
+  }
+  function fmtClockSec(ms) {
+    if (!ms) return '—';
+    const d = new Date(ms);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  /* ---------------- health thresholds (single source of truth) ----------------
+   * 1h loss comes from /metrics?series=ping (loss map + last latency);
+   * latency is the mean of each task's latest valid value;
+   * loss severity uses both the node mean and the worst carrier cell so one bad
+   * line in a multi-node city is never averaged away. */
+  const HEALTH = {
+    freshMs: 15000,
+    loss: { warn: 1, bad: 5, worstWarn: 5, worstBad: 10 },
+    latency: { warn: 180, bad: 250 },
+    peak: { warn: 200, bad: 400 },
+    traffic: { warn: 80, bad: 95 },
+    expiry: { warn: 30, bad: 7 },
+    gap: { warnMin: 1, badMin: 30 },
+    cpu: { warn: 80, bad: 95 },
+    mem: { warn: 90, bad: 95 },
+    disk: { warn: 90, bad: 95 },
+  };
+  const STATE_RANK = { bad: 3, warn: 2, unknown: 1, ok: 0 };
+  const REASON_LABEL = {
+    offline: '离线', loss: '丢包', latency: '延迟', traffic: '流量', expiry: '到期',
+    gap: '离线/缺桶', cpu: 'CPU', mem: '内存', disk: '磁盘', peak: '延迟峰值',
+  };
+  const REASON_PRIORITY = {
+    offline: 100, loss: 90, latency: 80, expiry: 70, traffic: 60, gap: 55,
+    cpu: 50, mem: 45, disk: 40, peak: 30,
+  };
+  function reasonCmp(a, b) {
+    return (STATE_RANK[b.sev] - STATE_RANK[a.sev])
+      || ((REASON_PRIORITY[b.key] || 0) - (REASON_PRIORITY[a.key] || 0))
+      || ((b.value || 0) - (a.value || 0));
+  }
+  function healthIcon(state) {
+    return state === 'bad' ? '▲' : state === 'warn' ? '△' : state === 'unknown' ? '◌' : state === 'stale' ? '◌' : '●';
+  }
+  function stateWord(state) {
+    return state === 'bad' ? '异常' : state === 'warn' ? '注意' : state === 'unknown' ? '检测中' : state === 'stale' ? '数据过期' : '正常';
+  }
+  function cityShort(reg) {
+    const label = (reg && reg.label) || '';
+    if (label === 'Frankfurt am Main') return 'Frankfurt';
+    return label;
+  }
+  function nodeShortName(node) {
+    const reg = regionOf(node);
+    const city = reg ? cityShort(reg) : '';
+    let n = String(node.name || '');
+    if (city) {
+      const escCity = city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp('(?:\\s+' + escCity + ')(\\s+Gen\\s*\\d+)?$', 'i');
+      if (re.test(n)) n = n.replace(re, '$1').trim();
+      if (!n) n = city;
+    }
+    return n;
+  }
 
   /* ---------------- icons (inline, same stroke language as the app) ---------------- */
   const svg = (d, size) => '<svg width="' + (size || 16) + '" height="' + (size || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
@@ -142,6 +208,22 @@
     focused: false,
     wsOpen: false,
     viewFitted: false,
+    healthFitDone: false,
+    flat: false,
+    flatReady: false,
+    reduceMotion: false,
+    pingErrors: 0,
+    pingStartedAt: 0,
+    listFilter: 'all',
+    healthSnap: null,
+    railSig: '',
+    statusSig: '',
+    edgeSig: '',
+    flatSig: '',
+    evoOpen: false,
+    bootAt: Date.now(),
+    pgAttached: false,
+    homeReady: false,
     touched: false,
     listOpen: false,
     listSig: '',
@@ -156,6 +238,18 @@
   let probeGroup = null;
   let statusEl = null;
   let newsEl = null;
+  let rootEl = null;
+  let barEl = null;
+  let railEl = null;
+  let railAllEl = null;
+  let edgeEl = null;
+  let evoEl = null;
+  let evoPopEl = null;
+  let flatEl = null;
+  let brandEl = null;
+  let hudElRef = null;
+  let canvasRef = null;
+  let reduceMq = null;
   const TICKER = { items: [], idx: 0, cur: null, key: '' };
   const shared = {};
 
@@ -300,7 +394,7 @@
       ws.onopen = () => {
         if (socket !== ws) return;
         connectingAt = 0; lastFrame = Date.now();
-        if (!S.wsOpen) { S.wsOpen = true; if (S.panel === 'about') renderPanel(false); renderList(false); updateStatusPill(); }
+        if (!S.wsOpen) { S.wsOpen = true; if (S.panel === 'about') renderPanel(false); renderList(false); refreshHealthUI(); }
       };
       ws.onmessage = (ev) => {
         if (socket !== ws) return;
@@ -313,7 +407,7 @@
       ws.onerror = () => { try { ws.close(); } catch (e) { /* ignore */ } };
       ws.onclose = () => {
         if (socket !== ws) return;
-        if (S.wsOpen) { S.wsOpen = false; if (S.panel === 'about') renderPanel(false); renderList(false); updateStatusPill(); }
+        if (S.wsOpen) { S.wsOpen = false; if (S.panel === 'about') renderPanel(false); renderList(false); refreshHealthUI(); }
         if (disposed || !visible) return;
         startFallback();
       };
@@ -365,6 +459,7 @@
     } catch (e) { /* /api/me is a nicety; the page works without it */ }
     applyTitle();
     if (S.panel === 'about' || S.panel === 'help') renderPanel(false);
+    if (railEl) refreshHealthUI();
   }
 
   function patchPlaceNames(pg) {
@@ -388,13 +483,23 @@
     } catch (e) { /* keep the procedural names */ }
   }
 
-  function applyTitle() {
+  function applyTitle(h) {
     const site = (S.me && S.me.site_name) || (function () { try { return localStorage.getItem(SITE_KEY) || ''; } catch (e) { return ''; } })();
     const node = S.selected != null ? nodeById(S.selected) : null;
+    const hh = h || S.healthSnap || (S.loaded ? fleetHealth() : null);
     const parts = [];
     if (node) parts.push(node.name);
     if (site) parts.push(site);
-    document.title = parts.length ? parts.join(' · ') : '洄星 · PELAGIA';
+    parts.push('洄星 PELAGIA');
+    let prefix = '';
+    if (hh && S.loaded) {
+      if (hh.fresh.stale) prefix = '⏳ 数据过期 · ';
+      else if (hh.counts.bad > 0) prefix = '⚠ ';
+      else if (hh.counts.warn > 0) prefix = '△ ';
+    }
+    document.title = prefix + parts.join(' · ');
+    const siteEl = document.getElementById('pg-site');
+    if (siteEl) { siteEl.textContent = site || ''; siteEl.hidden = !site; }
   }
 
   /* ---------------- 3D beacons ---------------- */
@@ -465,6 +570,12 @@
     shared.starGeo = new T3.OctahedronGeometry(0.13, 0);
     shared.beamGeo = new T3.CylinderGeometry(0.024, 0.075, 1, 6, 1, true);
     shared.ringGeo = new T3.RingGeometry(0.25, 0.31, 40);
+    shared.fieldRingGeo = new T3.RingGeometry(0.42, 0.46, 40);
+    shared.arcGeos = [
+      new T3.RingGeometry(0.34, 0.40, 18, 1, 0.0, 1.5),
+      new T3.RingGeometry(0.34, 0.40, 18, 1, 2.0, 1.7),
+      new T3.RingGeometry(0.34, 0.40, 18, 1, 4.25, 1.3),
+    ];
     shared.LIFT = 0.56;
   }
 
@@ -530,6 +641,58 @@
     ring.renderOrder = 4;
     probeGroup.add(ring);
 
+    /* B-lite "probe field": broken arcs for loss, slow pulse/mist for latency,
+       embers for offline, a gold ring for warnings. Display only: never writes
+       to world state, saves or the evolution clock. */
+    const fx = { group: new T3.Group(), arcs: [], pulse: null, mist: null, ember: null, sparks: [] };
+    fx.group.position.copy(dir.clone().multiplyScalar(radius + 0.035));
+    fx.group.quaternion.setFromUnitVectors(new T3.Vector3(0, 0, 1), dir);
+    fx.group.renderOrder = 5;
+    for (let i = 0; i < shared.arcGeos.length; i++) {
+      const m = new T3.Mesh(shared.arcGeos[i], new T3.MeshBasicMaterial({
+        color: 0xff7d63, transparent: true, opacity: 0.9, side: T3.DoubleSide, depthWrite: false, toneMapped: false,
+      }));
+      m.visible = false;
+      m.renderOrder = 5;
+      fx.group.add(m);
+      fx.arcs.push(m);
+    }
+    fx.pulse = new T3.Mesh(shared.fieldRingGeo, new T3.MeshBasicMaterial({
+      color: 0xff7058, transparent: true, opacity: 0.5, side: T3.DoubleSide, depthWrite: false, toneMapped: false,
+    }));
+    fx.pulse.visible = false;
+    fx.pulse.renderOrder = 5;
+    fx.group.add(fx.pulse);
+    for (let i = 0; i < 4; i++) {
+      const s = new T3.Sprite(new T3.SpriteMaterial({
+        map: shared.sparkTex, color: 0xffd8c8, transparent: true, opacity: 0.7, depthWrite: false, depthTest: false, toneMapped: false,
+      }));
+      s.scale.setScalar(0.22);
+      s.visible = false;
+      s.renderOrder = 10;
+      fx.group.add(s);
+      fx.sparks.push(s);
+    }
+    fx.mist = new T3.Sprite(new T3.SpriteMaterial({
+      map: shared.glowTex, color: 0xff7058, transparent: true, opacity: 0.16, blending: T3.AdditiveBlending,
+      depthWrite: false, depthTest: false, toneMapped: false,
+    }));
+    fx.mist.position.copy(dir.clone().multiplyScalar(radius + 0.55));
+    fx.mist.scale.setScalar(2.6);
+    fx.mist.visible = false;
+    fx.mist.renderOrder = 7;
+    probeGroup.add(fx.mist);
+    fx.ember = new T3.Sprite(new T3.SpriteMaterial({
+      map: shared.glowTex, color: 0xff7058, transparent: true, opacity: 0.3, blending: T3.AdditiveBlending,
+      depthWrite: false, depthTest: false, toneMapped: false,
+    }));
+    fx.ember.position.copy(pos);
+    fx.ember.scale.setScalar(0.9);
+    fx.ember.visible = false;
+    fx.ember.renderOrder = 7;
+    probeGroup.add(fx.ember);
+    probeGroup.add(fx.group);
+
     probeGroup.add(group);
 
     const labelEl = document.createElement('button');
@@ -547,6 +710,7 @@
       key: reg.key, code: reg.code, label: reg.label, base: reg.base,
       dir: dir, radius: radius,
       group: group, star: star, spark: spark, glow: glow, beam: beam, ring: ring,
+      fx: fx,
       labelEl: labelEl, labelText: labelEl.querySelector('span'), badgeEl: badgeEl,
       nodes: [], online: 0, expanded: false, grow: 0, labelShown: false,
       sx: -9999, sy: -9999, visible: false, order: 1,
@@ -615,6 +779,14 @@
     try {
       probeGroup.remove(c.group); probeGroup.remove(c.ring); probeGroup.remove(c.beam);
       c.star.material.dispose(); c.spark.material.dispose(); c.glow.material.dispose(); c.beam.material.dispose(); c.ring.material.dispose();
+      if (c.fx) {
+        probeGroup.remove(c.fx.group); probeGroup.remove(c.fx.mist); probeGroup.remove(c.fx.ember);
+        for (const a of c.fx.arcs) a.material.dispose();
+        for (const s of c.fx.sparks) s.material.dispose();
+        if (c.fx.pulse) c.fx.pulse.material.dispose();
+        if (c.fx.mist) c.fx.mist.material.dispose();
+        if (c.fx.ember) c.fx.ember.material.dispose();
+      }
       if (c.labelEl && c.labelEl.parentNode) c.labelEl.parentNode.removeChild(c.labelEl);
       if (c.badgeEl && c.badgeEl.parentNode) c.badgeEl.parentNode.removeChild(c.badgeEl);
     } catch (e) { /* ignore */ }
@@ -645,64 +817,407 @@
     return { n: n, on: on, multi: multi, text: text, state: state };
   }
 
+  /* ---------------- unified fleet health ---------------- */
+  function pingStateOf(id) {
+    const pd = S.pingByNode[String(id)];
+    if (pd && pd.status === 'ready') return 'ready';
+    if (pd && pd.status === 'error') return 'error';
+    return S.pingStartedAt ? 'pending' : 'none';
+  }
+  function lossOfNet(net) {
+    const cells = (net && net.cells) || [];
+    let sum = 0, n = 0, worst = null;
+    for (const c of cells) {
+      if (c.lossVal == null || !isFinite(c.lossVal)) continue;
+      sum += c.lossVal; n++;
+      if (!worst || c.lossVal > worst.lossVal) worst = { label: c.label, lossVal: c.lossVal };
+    }
+    return { avg: n ? sum / n : null, worst: worst, n: n };
+  }
+  function resourceReasons(node, out) {
+    if (!node.online || !node.metrics) return;
+    const m = node.metrics;
+    const memT = Number(node.mem_total || m.mem_total) || 0;
+    const diskT = Number(node.disk_total || m.disk_total) || 0;
+    const mem = memT ? (Number(m.mem_used) || 0) / memT * 100 : 0;
+    const disk = diskT ? (Number(m.disk_used) || 0) / diskT * 100 : 0;
+    if (m.cpu != null && Number(m.cpu) >= HEALTH.cpu.bad) out.push({ key: 'cpu', sev: 'bad', text: 'CPU ' + Number(m.cpu).toFixed(0) + '%', value: Number(m.cpu), window: '当前' });
+    if (mem >= HEALTH.mem.warn) out.push({ key: 'mem', sev: mem >= HEALTH.mem.bad ? 'bad' : 'warn', text: '内存 ' + Math.round(mem) + '%', value: mem, window: '当前' });
+    if (disk >= HEALTH.disk.warn) out.push({ key: 'disk', sev: disk >= HEALTH.disk.bad ? 'bad' : 'warn', text: '磁盘 ' + Math.round(disk) + '%', value: disk, window: '当前' });
+  }
+
+  function nodeHealth(node) {
+    const reasons = [];
+    const online = !!node.online;
+    if (!online) {
+      reasons.push({ key: 'offline', sev: 'bad', text: '离线' + (node.last_seen_ago != null ? '（上次上报 ' + fmtAgo(node.last_seen_ago) + '前）' : ''), value: 999, window: '当前' });
+    }
+    const ex = expiryInfo(node);
+    if (ex && ex.days <= HEALTH.expiry.warn) {
+      reasons.push({ key: 'expiry', sev: ex.days <= HEALTH.expiry.bad ? 'bad' : 'warn', text: '到期：' + ex.text, value: ex.days, window: '按天' });
+    }
+    let used = isNum(node.month_used) ? node.month_used : (isNum(node.month_rx) && isNum(node.month_tx) ? node.month_rx + node.month_tx : null);
+    if (used == null && node.metrics && isNum(node.metrics.month_rx) && isNum(node.metrics.month_tx)) used = node.metrics.month_rx + node.metrics.month_tx;
+    const limit = isNum(node.traffic_limit) && node.traffic_limit > 0 ? node.traffic_limit : 0;
+    if (used != null && limit) {
+      const pct = used / limit * 100;
+      if (pct >= HEALTH.traffic.warn) {
+        reasons.push({ key: 'traffic', sev: pct >= HEALTH.traffic.bad ? 'bad' : 'warn', text: '本月流量 ' + Math.round(pct) + '%', value: pct, window: '本月' });
+      }
+    }
+    resourceReasons(node, reasons);
+    const pstate = online ? pingStateOf(node.id) : 'na';
+    let net = { cells: [], avg: null };
+    if (online && pstate === 'ready') {
+      net = nodeNet(node.id);
+      const l = lossOfNet(net);
+      if (l.avg != null || l.worst) {
+        const av = l.avg, wv = l.worst ? l.worst.lossVal : null;
+        let sev = 'ok';
+        if ((av != null && av >= HEALTH.loss.bad) || (wv != null && wv >= HEALTH.loss.worstBad)) sev = 'bad';
+        else if ((av != null && av > HEALTH.loss.warn) || (wv != null && wv >= HEALTH.loss.worstWarn)) sev = 'warn';
+        if (sev !== 'ok') {
+          let text = '丢包 ' + fmtLossPct(av != null ? av : wv);
+          if (l.worst && wv != null && wv >= HEALTH.loss.worstWarn && (av == null || wv > av + 0.5)) text += '（最差 ' + l.worst.label + ' ' + fmtLossPct(wv) + '）';
+          reasons.push({ key: 'loss', sev: sev, text: text, value: av != null ? av : wv, window: '近 1 小时', worst: l.worst });
+        }
+      }
+      if (net.avg != null) {
+        const lat = net.avg;
+        let sev = 'ok';
+        if (lat >= HEALTH.latency.bad) sev = 'bad';
+        else if (lat >= HEALTH.latency.warn) sev = 'warn';
+        if (sev !== 'ok') reasons.push({ key: 'latency', sev: sev, text: '延迟 ' + Math.round(lat) + ' ms', value: lat, window: '最新' });
+      }
+    }
+    // 24h history (offline gaps, sustained CPU/memory/disk) joins the same
+    // health model once the ops snapshot is available, so a node with a real
+    // 12-minute gap can never sit under an "全部正常" screen.
+    if (S.ops && S.ops.status === 'ready') {
+      const d = S.ops.byId[String(node.id)];
+      if (d) {
+        const row = historyIssues(node, d);
+        for (const r of (row.reasons || [])) {
+          if (r.sev === 'bad' || r.sev === 'warn') reasons.push(Object.assign({}, r));
+        }
+      }
+    }
+    reasons.sort(reasonCmp);
+    let state;
+    if (!online) state = 'bad';
+    else if (reasons.some(function (r) { return r.sev === 'bad'; })) state = 'bad';
+    else if (reasons.some(function (r) { return r.sev === 'warn'; })) state = 'warn';
+    else if (pstate !== 'ready') state = 'unknown';
+    else state = 'ok';
+    return {
+      id: node.id, name: node.name, node: node, online: online,
+      state: state, reasons: reasons, primary: reasons[0] || null,
+      net: net, loss: lossOfNet(net), pingState: pstate,
+      text: reasons.length ? reasons[0].text : (state === 'unknown' ? '线路检测中' : '正常'),
+    };
+  }
+
   function clusterHealth(c) {
-    let latSum = 0, latN = 0, lossSum = 0, lossN = 0;
-    for (const n of c.nodes) {
-      if (!n.online) continue;
-      const net = nodeNet(n.id);
-      if (net && net.avg != null) { latSum += net.avg; latN++; }
-      for (const cell of (net && net.cells) || []) {
-        if (cell.lossVal != null) { lossSum += cell.lossVal; lossN++; }
+    const members = (c.nodes || []).map(nodeHealth);
+    let state = 'ok';
+    for (const k of members) if (STATE_RANK[k.state] > STATE_RANK[state]) state = k.state;
+    let latSum = 0, latN = 0, lossSum = 0, lossN = 0, badN = 0, warnN = 0, on = 0;
+    for (const k of members) {
+      if (k.online) on++;
+      if (k.state === 'bad') badN++;
+      if (k.state === 'warn') warnN++;
+      if (k.online && k.pingState === 'ready') {
+        if (k.net.avg != null) { latSum += k.net.avg; latN++; }
+        if (k.loss.avg != null) { lossSum += k.loss.avg; lossN++; }
       }
     }
     const lat = latN ? latSum / latN : null;
     const loss = lossN ? lossSum / lossN : null;
-    let state = 'none';
-    if (lat != null || loss != null) {
-      if ((loss != null && loss >= 5) || (lat != null && lat >= 250)) state = 'bad';
-      else if ((loss != null && loss > 1) || (lat != null && lat >= 180)) state = 'warn';
-      else state = 'ok';
+    const reasons = [];
+    for (const k of members) for (const r of k.reasons) reasons.push(Object.assign({ nodeId: k.id }, r));
+    reasons.sort(reasonCmp);
+    return { state: state, lat: lat, loss: loss, members: members, reasons: reasons, badN: badN, warnN: warnN, online: on, total: members.length };
+  }
+
+  /** short label suffix: "丢包 8.6%", "延迟 190 ms", "2 台异常", "离线" ... */
+  function clusterReasonText(c, ch) {
+    if (!ch || (ch.state !== 'bad' && ch.state !== 'warn')) return '';
+    const reasons = ch.reasons;
+    const keyOrder = ['offline', 'loss', 'latency', 'expiry', 'traffic', 'cpu', 'mem', 'disk'];
+    for (const key of keyOrder) {
+      const hit = reasons.find(function (r) { return r.key === key && r.sev === ch.state; }) || reasons.find(function (r) { return r.key === key; });
+      if (!hit) continue;
+      if (key === 'offline') return ch.online < ch.total ? ch.online + '/' + ch.total + ' 在线' : '离线';
+      if (key === 'loss') {
+        if (ch.loss != null) return '丢包 ' + fmtLossPct(ch.loss);
+        return hit.text;
+      }
+      if (key === 'latency') return ch.lat != null ? '延迟 ' + Math.round(ch.lat) + ' ms' : hit.text;
+      return hit.text.replace(/^到期：/, '到期 ');
     }
-    return { state: state, lat: lat, loss: loss };
+    return ch.badN ? ch.badN + ' 台异常' : ch.warnN + ' 台注意';
   }
 
-  function paintCluster(c) {
-    const live = clusterLive(c);
-    const off = live.state === 'off';
-    const col = off ? 0xff8d72 : 0xf3d99d;
-    c.star.material.color.setHex(off ? 0xffb39e : 0xfff3d6);
-    c.spark.material.color.setHex(off ? 0xff8d72 : 0xffffff);
-    c.glow.material.color.setHex(col);
-    c.beam.material.color.setHex(col);
-    c.labelText.textContent = live.text;
-    c.labelEl.classList.toggle('offline', off);
-    c.labelEl.classList.toggle('mixed', live.state === 'mixed');
-    c.labelEl.classList.toggle('multi', live.multi);
-    const health = clusterHealth(c);
-    c.health = health.state;
-    c.labelEl.classList.toggle('hlth-ok', health.state === 'ok');
-    c.labelEl.classList.toggle('hlth-warn', health.state === 'warn');
-    c.labelEl.classList.toggle('hlth-bad', health.state === 'bad');
-    const netTxt = (health.lat != null ? ' · 延迟 ' + Math.round(health.lat) + ' ms' : '') + (health.loss != null ? ' · 丢包 ' + fmtLossPct(health.loss) : '');
-    c.labelEl.title = (live.multi
-      ? c.label + ' · ' + live.n + ' 台 · ' + live.on + ' 在线'
-      : (c.nodes[0].name + (c.nodes[0].online ? ' · 在线' : ' · 离线'))) + netTxt;
-    c.badgeEl.textContent = live.multi ? (live.state === 'mixed' ? live.on + '/' + live.n : String(live.n)) : '';
-    c.badgeEl.classList.toggle('off', off);
-    c.badgeEl.classList.toggle('mixed', live.state === 'mixed');
-    return live;
+  function freshness(now) {
+    now = now || Date.now();
+    const ageMs = S.updatedAt ? Math.max(0, now - S.updatedAt) : null;
+    let mode = 'loading';
+    if (S.loaded) mode = S.wsOpen ? 'live' : 'poll';
+    // Once we have data, staleness is purely a function of age (15s): a WS drop
+    // or a failed poll while the last frame is still recent keeps the last known
+    // health readable and shows 轮询; the state flips to 数据过期 only after 15s
+    // without a fresh frame. Before the first load an error surfaces immediately.
+    const stale = S.loaded ? !!(ageMs != null && ageMs > HEALTH.freshMs) : !!S.error;
+    if (stale) mode = S.loaded ? 'stale' : 'error';
+    return { at: now, updatedAt: S.updatedAt, ageMs: ageMs, mode: mode, stale: stale, error: S.error || '', wsOpen: !!S.wsOpen };
   }
 
-  function syncClusters() {
-    if (!PG || !probeGroup) return;
+  function groupClusters() {
     const groups = new Map();
     for (const n of S.nodes) {
       const reg = regionOf(n);
       if (!reg) continue;
       const key = regionKeyOf(reg);
-      if (!groups.has(key)) groups.set(key, { key: key, label: reg.label, code: reg.code, base: reg.base, nodes: [] });
-      groups.get(key).nodes.push(n);
+      let g = groups.get(key);
+      if (!g) { g = { key: key, label: reg.label, code: reg.code, base: reg.base, nodes: [] }; groups.set(key, g); }
+      g.nodes.push(n);
     }
+    return groups;
+  }
+
+  function fleetHealth(now) {
+    const fresh = freshness(now);
+    const nodes = S.nodes.map(nodeHealth);
+    const byId = {};
+    const counts = { bad: 0, warn: 0, ok: 0, unknown: 0 };
+    let pending = 0, pingErrors = 0;
+    for (const k of nodes) {
+      byId[String(k.id)] = k;
+      counts[k.state]++;
+      if (k.online && k.pingState !== 'ready') {
+        if (k.pingState === 'error') pingErrors++;
+        else pending++;
+      }
+    }
+    const clusters = [];
+    for (const g of groupClusters().values()) {
+      const ch = clusterHealth(g);
+      clusters.push(Object.assign({ key: g.key, label: cityShort(g), fullLabel: g.label, code: g.code, nodes: g.nodes }, ch));
+    }
+    const badCities = clusters.filter(function (c) { return c.state === 'bad'; }).length;
+    const warnCities = clusters.filter(function (c) { return c.state === 'warn'; }).length;
+    const attention = counts.bad + counts.warn;
+    let worst = null;
+    for (const k of nodes) {
+      if (!worst) { worst = k; continue; }
+      const d = STATE_RANK[k.state] - STATE_RANK[worst.state];
+      if (d > 0 || (d === 0 && k.primary && worst.primary && reasonCmp(k.primary, worst.primary) < 0)) worst = k;
+    }
+    let worstLoss = null, worstLatency = null;
+    for (const k of nodes) {
+      if (k.online && k.pingState === 'ready' && k.loss.avg != null && (worstLoss == null || k.loss.avg > worstLoss.value)) worstLoss = { id: k.id, name: k.name, value: k.loss.avg };
+      if (k.online && k.pingState === 'ready' && k.net.avg != null && (worstLatency == null || k.net.avg > worstLatency.value)) worstLatency = { id: k.id, name: k.name, value: k.net.avg };
+    }
+    let state = 'ok';
+    if (counts.bad > 0) state = 'bad';
+    else if (counts.warn > 0) state = 'warn';
+    else if (pending > 0 || counts.unknown > 0) state = 'unknown';
+    let dataState = state;
+    if (!S.loaded) dataState = S.error ? 'error' : 'loading';
+    else if (fresh.stale) dataState = 'stale';
+    else if (state === 'unknown' && pending > 0 && pingErrors === 0) dataState = 'loading';
+    return {
+      at: fresh.at, fresh: fresh, nodes: nodes, byId: byId, clusters: clusters,
+      counts: counts, attention: attention, badCities: badCities, warnCities: warnCities,
+      pending: pending, pingErrors: pingErrors, state: state, dataState: dataState,
+      worst: worst, worstLoss: worstLoss, worstLatency: worstLatency,
+      total: nodes.length, online: nodes.filter(function (k) { return k.online; }).length,
+    };
+  }
+
+  const CLUSTER_COLORS = {
+    ok: { star: 0xfff3d6, glow: 0xf3d99d, beam: 0xf3d99d, spark: 0xffffff },
+    warn: { star: 0xffe2a6, glow: 0xffbb5c, beam: 0xffbb5c, spark: 0xfff0d0 },
+    bad: { star: 0xffb39e, glow: 0xff7058, beam: 0xff7058, spark: 0xffd0c2 },
+    offline: { star: 0xd98574, glow: 0xff8d72, beam: 0xff8d72, spark: 0xff9b84 },
+    unknown: { star: 0xd9dee6, glow: 0x9fb0c4, beam: 0x9fb0c4, spark: 0xe8edf4 },
+  };
+
+  function paintCluster(c) {
+    const live = clusterLive(c);
+    const health = clusterHealth(c);
+    const state = health.state;
+    const colorKey = live.state === 'off' ? 'offline' : state;
+    const col = CLUSTER_COLORS[colorKey] || CLUSTER_COLORS.ok;
+    c.star.material.color.setHex(col.star);
+    c.spark.material.color.setHex(col.spark);
+    c.glow.material.color.setHex(col.glow);
+    c.beam.material.color.setHex(col.beam);
+    if (c.fx) c.fx.tint = col.glow;
+    const reason = clusterReasonText(c, health);
+    c.labelText.textContent = live.text + ((state === 'bad' || state === 'warn') && reason ? ' · ' + reason : '');
+    c.labelEl.classList.toggle('offline', live.state === 'off');
+    c.labelEl.classList.toggle('mixed', live.state === 'mixed');
+    c.labelEl.classList.toggle('multi', live.multi);
+    c.health = state;
+    c.healthFull = health;
+    c.labelEl.dataset.health = state;
+    c.labelEl.classList.toggle('hlth-ok', state === 'ok');
+    c.labelEl.classList.toggle('hlth-warn', state === 'warn');
+    c.labelEl.classList.toggle('hlth-bad', state === 'bad');
+    c.labelEl.classList.toggle('hlth-unknown', state === 'unknown');
+    const netTxt = (health.lat != null ? ' · 延迟 ' + Math.round(health.lat) + ' ms' : '') + (health.loss != null ? ' · 丢包 ' + fmtLossPct(health.loss) : '');
+    const reasonTxt = health.reasons.length ? ' · ' + health.reasons.map(function (r) { return r.text; }).join(' · ') : (state === 'unknown' ? ' · 线路检测中' : '');
+    c.labelEl.title = (live.multi
+      ? c.label + ' · ' + live.n + ' 台 · ' + live.on + ' 在线'
+      : (c.nodes[0].name + (c.nodes[0].online ? ' · 在线' : ' · 离线'))) + netTxt + reasonTxt;
+    c.badgeEl.textContent = live.multi ? (live.state === 'mixed' ? live.on + '/' + live.n : String(live.n)) : '';
+    c.badgeEl.classList.toggle('off', live.state === 'off');
+    c.badgeEl.classList.toggle('mixed', live.state === 'mixed');
+    c.badgeEl.classList.toggle('bad', state === 'bad');
+    applyClusterFx(c, health, live);
+    return live;
+  }
+
+  function shortReason(nh) {
+    const r = nh && nh.primary;
+    if (!r) return '';
+    if (r.key === 'offline') return '离线';
+    if (r.key === 'loss') return '丢包 ' + fmtLossPct(r.value);
+    if (r.key === 'latency') return '延迟 ' + Math.round(r.value) + ' ms';
+    if (r.key === 'expiry') return '到期';
+    if (r.key === 'traffic') return '流量 ' + Math.round(r.value) + '%';
+    if (r.key === 'cpu') return 'CPU ' + Math.round(r.value) + '%';
+    if (r.key === 'mem') return '内存 ' + Math.round(r.value) + '%';
+    if (r.key === 'disk') return '磁盘 ' + Math.round(r.value) + '%';
+    return r.text || '';
+  }
+
+  const FX_STATE = {};
+  function applyClusterFx(c, ch, live) {
+    const fx = c.fx;
+    if (!fx) return;
+    const state = ch.state;
+    const lossReasons = ch.reasons.filter(function (r) { return r.key === 'loss'; });
+    const latReasons = ch.reasons.filter(function (r) { return r.key === 'latency'; });
+    const lossBad = lossReasons.some(function (r) { return r.sev === 'bad'; });
+    const latBad = latReasons.some(function (r) { return r.sev === 'bad'; });
+    const offlineAll = live.on === 0;
+    const anyOffline = ch.reasons.some(function (r) { return r.key === 'offline'; });
+    const lossVal = ch.loss != null ? ch.loss : 0;
+    let mode = 'ok';
+    if (offlineAll) mode = 'offline';
+    else if (lossBad) mode = lossVal >= 10 ? 'loss2' : 'loss1';
+    else if (latBad) mode = 'latency';
+    else if (state === 'warn') mode = 'warn';
+    else if (anyOffline || state === 'bad') mode = 'alert';
+    if (state === 'unknown') mode = 'unknown';
+    fx.mode = mode;
+    fx.lossBad = lossBad;
+    fx.latBad = latBad;
+    const coral = 0xff7d63;
+    const gold = 0xffbb5c;
+    // broken arcs: loss >= 5% (5–10% shows 2 arcs, >=10% shows 1 -> more gap)
+    const arcCount = mode === 'loss2' ? 1 : mode === 'loss1' ? 2 : 0;
+    fx.arcs.forEach(function (m, i) {
+      m.visible = i < arcCount;
+      m.material.color.setHex(coral);
+      m.material.opacity = 0.9;
+    });
+    fx.sparks.forEach(function (s) {
+      s.visible = mode === 'loss1' || mode === 'loss2';
+      s.material.color.setHex(0xffe2d4);
+    });
+    fx.pulse.visible = mode === 'latency' || mode === 'warn' || mode === 'alert' || mode === 'offline';
+    fx.pulse.material.color.setHex(mode === 'warn' || mode === 'alert' ? gold : coral);
+    fx.pulse.material.opacity = 0.45;
+    fx.pulse.scale.setScalar(1);
+    fx.mist.visible = mode === 'latency' || mode === 'alert';
+    fx.mist.material.color.setHex(mode === 'alert' ? gold : coral);
+    fx.mist.material.opacity = mode === 'alert' ? 0.1 : 0.16;
+    fx.mist.scale.setScalar(2.6);
+    fx.ember.visible = mode === 'offline';
+    fx.ember.material.opacity = 0.3;
+    fx.ember.scale.setScalar(0.9);
+    fx.group.visible = arcCount > 0 || fx.pulse.visible || fx.sparks.some(function (s) { return s.visible; });
+    FX_STATE[c.key] = { mode: mode, lossBad: lossBad, latBad: latBad, offlineAll: offlineAll };
+  }
+
+  function animateClusterFx(tsec) {
+    if (!PG) return;
+    const reduce = !!S.reduceMotion;
+    for (const c of S.clusters.values()) {
+      const fx = c.fx;
+      if (!fx || !fx.group) continue;
+      const mode = fx.mode || 'ok';
+      if (mode === 'loss1' || mode === 'loss2') {
+        for (let i = 0; i < fx.sparks.length; i++) {
+          const s = fx.sparks[i];
+          if (!s.visible) continue;
+          const ang = (i / fx.sparks.length) * Math.PI * 2 + 0.5;
+          if (reduce) {
+            s.position.set(Math.cos(ang) * 0.37, Math.sin(ang) * 0.37, 0.04);
+            s.material.opacity = 0.6;
+            s.scale.setScalar(0.2);
+          } else {
+            const j = Math.sin(tsec * 5.2 + i * 1.7);
+            s.position.set(Math.cos(ang + j * 0.12) * (0.37 + 0.03 * j), Math.sin(ang + j * 0.12) * (0.37 + 0.03 * j), 0.04);
+            s.material.opacity = 0.28 + 0.5 * Math.abs(Math.sin(tsec * 4.1 + i * 2.1));
+            s.scale.setScalar(0.17 + 0.08 * Math.abs(Math.sin(tsec * 3.3 + i)));
+          }
+        }
+        fx.group.rotation.z = reduce ? 0 : Math.sin(tsec * 0.35) * 0.05;
+      } else if (mode === 'latency' || mode === 'warn' || mode === 'alert') {
+        const period = mode === 'latency' ? 5.2 : 3.4;
+        const ph = (tsec % period) / period;
+        if (reduce) {
+          fx.pulse.scale.setScalar(1.06);
+          fx.pulse.material.opacity = 0.42;
+        } else {
+          fx.pulse.scale.setScalar(1 + ph * (mode === 'latency' ? 0.55 : 0.34));
+          fx.pulse.material.opacity = 0.5 * (1 - ph);
+        }
+        if (fx.mist.visible) fx.mist.material.opacity = reduce ? 0.15 : (mode === 'alert' ? 0.08 + 0.04 * Math.sin(tsec * 0.7) : 0.14 + 0.05 * Math.sin(tsec * 0.8));
+      } else if (mode === 'offline') {
+        if (fx.ember.visible) fx.ember.material.opacity = reduce ? 0.28 : 0.22 + 0.08 * Math.sin(tsec * 1.4);
+      }
+      if (fx.group) fx.group.visible = true;
+    }
+  }
+
+  function syncFlatClusters() {
+    const groups = groupClusters();
+    for (const key of Array.from(S.clusters.keys())) {
+      if (!groups.has(key)) S.clusters.delete(key);
+    }
+    for (const g of groups.values()) {
+      let c = S.clusters.get(g.key);
+      if (!c) {
+        c = {
+          key: g.key, label: g.label, code: g.code, base: g.base, dir: null, radius: 0,
+          group: null, star: null, spark: null, glow: null, beam: null, ring: null, fx: null,
+          labelEl: null, labelText: { textContent: '' }, badgeEl: null,
+          nodes: [], online: 0, expanded: false, grow: 0, labelShown: false,
+          sx: -9999, sy: -9999, visible: false, order: 1,
+        };
+        S.clusters.set(g.key, c);
+      }
+      c.label = g.label; c.code = g.code; c.base = g.base;
+      c.nodes = g.nodes.slice().sort(function (a, b) { return (Number(a.id) || 0) - (Number(b.id) || 0); });
+      c.online = c.nodes.filter(function (n) { return n.online; }).length;
+      const ch = clusterHealth(c);
+      c.health = ch.state; c.healthFull = ch;
+    }
+    for (const m of Array.from(S.members.values())) disposeMember(m);
+    S.members.clear();
+    if (S.selected != null && !nodeById(S.selected)) S.selected = null;
+    if (S.expandedCluster && !S.clusters.has(S.expandedCluster)) S.expandedCluster = '';
+    if (S.cityKey && !S.clusters.has(S.cityKey)) S.cityKey = '';
+  }
+
+  function syncClusters() {
+    if (S.flat || !PG || !probeGroup) { syncFlatClusters(); return; }
+    const groups = groupClusters();
     for (const [key, c] of Array.from(S.clusters)) {
       if (!groups.has(key)) {
         for (const m of Array.from(S.members.values())) if (m.cluster === key) { disposeMember(m); S.members.delete(m.id); }
@@ -737,11 +1252,19 @@
           }
           m.online = !!n.online;
           m.labelText.textContent = n.name;
+          const nh = nodeHealth(n);
+          const mcol = CLUSTER_COLORS[!n.online ? 'offline' : nh.state] || CLUSTER_COLORS.ok;
+          m.labelEl.dataset.health = nh.state;
+          m.labelEl.dataset.node = id;
+          m.labelEl.classList.toggle('hlth-ok', nh.state === 'ok');
+          m.labelEl.classList.toggle('hlth-warn', nh.state === 'warn');
+          m.labelEl.classList.toggle('hlth-bad', nh.state === 'bad');
+          m.labelEl.classList.toggle('hlth-unknown', nh.state === 'unknown');
           m.labelEl.classList.toggle('offline', !m.online);
           m.labelEl.classList.toggle('sel', S.selected != null && String(S.selected) === id);
-          m.labelEl.title = n.name + (m.online ? ' · 在线' : ' · 离线');
-          m.spark.material.color.setHex(m.online ? 0xffffff : 0xff8d72);
-          m.glow.material.color.setHex(m.online ? 0xf3d99d : 0xff8d72);
+          m.labelEl.title = n.name + (m.online ? ' · 在线' : ' · 离线') + (nh.reasons.length ? ' · ' + nh.reasons.map(function (r) { return r.text; }).join(' · ') : '');
+          m.spark.material.color.setHex(mcol.spark);
+          m.glow.material.color.setHex(mcol.glow);
           const angle = i * Math.PI * 2 / c.nodes.length;
           const rad = 0.036 + 0.005 * Math.min(c.nodes.length, 5);
           const nd = offsetDir(c.dir, angle, rad);
@@ -782,7 +1305,7 @@
     if (!tip) return;
     const key = (S.hover && S.hoverNode == null) ? S.hover : null;
     const c = key ? S.clusters.get(key) : null;
-    const show = !!(shared.canHover && c && c.visible && !c.expanded && c.nodes.length > 1 && S.mouse);
+    const show = !!(c && c.visible && !c.expanded && c.nodes.length > 1 && S.mouse);
     if (!show) {
       if (S.tipKey) { S.tipKey = ''; tip.classList.add('hidden'); }
       return;
@@ -794,8 +1317,12 @@
       let rows = '';
       for (const n of c.nodes) {
         const cpu = n.metrics ? n.metrics.cpu.toFixed(0) + '%' : '—';
-        rows += '<button type="button" class="pg-tip-row' + (n.online ? '' : ' off') + '" data-node="' + esc(n.id) + '">' +
-          '<i></i><span>' + esc(n.name) + '</span><em>' + esc(cpu) + '</em></button>';
+        const nh = nodeHealth(n);
+        const netTxt = nh.pingState === 'ready' && nh.net.avg != null
+          ? Math.round(nh.net.avg) + ' ms' + (nh.loss.avg != null ? ' · ' + fmtLossPct(nh.loss.avg) : '')
+          : (n.online ? '检测中' : '离线');
+        rows += '<button type="button" class="pg-tip-row' + (n.online ? '' : ' off') + '" data-node="' + esc(n.id) + '" data-health="' + nh.state + '">' +
+          '<i></i><span>' + esc(n.name) + '</span><span class="pg-tip-net">' + esc(netTxt) + '</span><em>' + esc(cpu) + '</em></button>';
       }
       tip.innerHTML = '<b>' + esc(c.label) + ' · ' + live.n + ' 台 <small>' + live.on + ' 在线</small></b>' +
         '<div class="pg-tip-list">' + rows + '</div>';
@@ -883,6 +1410,7 @@
     for (const c of S.clusters.values()) {
       if (!c.visible || c.expanded) continue;
       c.labelShown = false;
+      if (c.labelEl) hideLabelEl(c.labelEl, true);
       entries.push({
         el: c.labelEl, text: c.labelText.textContent || '', sx: c.sx, sy: c.sy, order: c.order,
         sel: S.selected != null && c.nodes.length === 1 && String(c.nodes[0].id) === String(S.selected),
@@ -891,7 +1419,7 @@
     }
     for (const m of S.members.values()) {
       const c = S.clusters.get(m.cluster);
-      if (!c || !c.expanded || !m.visible) continue;
+      if (!c || !c.expanded || !m.visible) { if (m.labelEl) hideLabelEl(m.labelEl, true); continue; }
       entries.push({
         el: m.labelEl, text: m.labelText.textContent || '', sx: m.sx, sy: m.sy, order: m.order,
         sel: S.selected != null && String(S.selected) === m.id,
@@ -937,13 +1465,13 @@
         }
         if (!pos) show = false;
       }
-      el.classList.toggle('hidden', !show);
+      hideLabelEl(el, !show);
       if (show && pos) el.style.transform = 'translate3d(' + Math.round(pos.tx) + 'px,' + Math.round(pos.ty) + 'px,0) ' + pos.tf;
       if (e.cluster) e.cluster.labelShown = show;
     }
 
     // 5) 3D sprites, rings, badges and leader lines
-    const tsec = now / 1000;
+    const tsec = S.reduceMotion ? 0 : now / 1000;
     const mscale = w <= 700 ? 1.55 : 1;
     for (const c of S.clusters.values()) {
       const isSel = clusterSelected(c);
@@ -952,7 +1480,7 @@
       const showStar = c.visible && c.grow < 0.5;
       c.group.visible = showStar;
       c.beam.visible = showStar;
-      if (!showStar || c.expanded) c.labelEl.classList.add('hidden');
+      if (!showStar || c.expanded) hideLabelEl(c.labelEl, true);
       const ringScale = multi ? 1.12 : 1;
       c.ring.visible = c.visible && (c.expanded || ((isSel || isHover) && !c.expanded));
       if (c.expanded) {
@@ -996,7 +1524,7 @@
       } else {
         m.labelEl.classList.toggle('hover', isHover);
       }
-      if (!vis || g < 0.55) m.labelEl.classList.add('hidden');
+      if (!vis || g < 0.55) hideLabelEl(m.labelEl, true);
       const showLine = vis && g > 0.35;
       if (showLine) {
         m.line.style.display = '';
@@ -1012,14 +1540,89 @@
 
     // 6) hover tooltip for collapsed multi-node cities
     updateTip(w, h);
+    animateClusterFx(tsec);
+    updateEdges();
     S.focused = true;
+  }
+
+  function hideLabelEl(el, hidden) {
+    if (!el) return;
+    el.classList.toggle('hidden', !!hidden);
+    el.setAttribute('aria-hidden', hidden ? 'true' : 'false');
+    el.tabIndex = hidden ? -1 : 0;
+  }
+
+  /** Edge indicators for clusters that are on the far side / out of frame.
+   *  An abnormal city must never silently disappear; normal hidden cities get a
+   *  quiet marker so "all nodes accounted for" holds even before opening the rail. */
+  function updateEdges() {
+    if (!edgeEl || !PG) return;
+    const w = window.innerWidth, h = window.innerHeight;
+    const cam = PG.camera;
+    if (!cam) return;
+    const inv = cam.quaternion.clone().invert();
+    const v = new T3.Vector3();
+    if (!S.edgeEls) S.edgeEls = new Map();
+    const seen = new Set();
+    for (const c of S.clusters.values()) {
+      seen.add(c.key);
+      let el = S.edgeEls.get(c.key);
+      const ch = c.healthFull || clusterHealth(c);
+      const state = ch.state;
+      // Hide the marker only when the city has a visible label (or is expanded).
+      // An abnormal city whose label lost the declutter fight is still surfaced.
+      const show = !c.expanded && (!c.visible || ((state === 'bad' || state === 'warn') && !c.labelShown));
+      if (!el) {
+        el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'pg-edge hidden';
+        el.dataset.cluster = c.key;
+        el.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          S.touched = true;
+          openCluster(c.key);
+        });
+        edgeEl.appendChild(el);
+        S.edgeEls.set(c.key, el);
+      }
+      if (!show) { el.classList.add('hidden'); el.style.display = 'none'; continue; }
+      const reason = clusterReasonText(c, ch);
+      const cShort = cityShort(c);
+      const text = (c.nodes.length > 1 ? cShort + ' · ' + c.nodes.length : cShort) + ((state === 'bad' || state === 'warn') && reason ? ' · ' + reason : '');
+      const sig = state + '|' + text;
+      if (el.dataset.sig !== sig) {
+        el.dataset.sig = sig;
+        el.dataset.health = state;
+        el.className = 'pg-edge lv-' + state;
+        el.innerHTML = '<span class="pg-edge-ic">' + healthIcon(state) + '</span><span class="pg-edge-tx">' + esc(text) + '</span><span class="pg-edge-go">↻</span>';
+        el.title = '转到 ' + cShort + '（' + stateWord(state) + '）';
+        el.setAttribute('aria-label', '转到 ' + cShort + ' · ' + text);
+      }
+      el.classList.remove('hidden');
+      el.style.display = '';
+      if (!c.dir) { el.style.display = 'none'; continue; }
+      v.copy(c.dir).applyQuaternion(inv);
+      const right = v.x >= 0;
+      const panelEl = document.getElementById('panel');
+      const panelRight = panelEl && !panelEl.hidden ? panelEl.getBoundingClientRect().right : 0;
+      const leftX = Math.max(10, panelRight ? panelRight + 8 : (w <= 700 ? 10 : 70));
+      const rightX = w <= 700 ? w - 10 : w - 70;
+      const topPad = w <= 700 ? 200 : 140;
+      const y = Math.max(topPad, Math.min(h - 190, h / 2 - v.y * h * 0.34));
+      el.style.transform = right
+        ? 'translate3d(' + rightX + 'px,' + Math.round(y) + 'px,0) translate(-100%,-50%)'
+        : 'translate3d(' + leftX + 'px,' + Math.round(y) + 'px,0) translate(0,-50%)';
+    }
+    for (const [key, el] of Array.from(S.edgeEls)) {
+      if (!seen.has(key)) { if (el.parentNode) el.parentNode.removeChild(el); S.edgeEls.delete(key); }
+    }
   }
 
   /* ---------------- panels ---------------- */
   const PANELS = {
     node: { title: '节点观测', sub: 'NODE SURVEY', nav: 'explore' },
     city: { title: '城市节点', sub: 'CITY NODES', nav: 'explore' },
-    alerts: { title: '到期与异常', sub: 'ALERTS & ANOMALIES', nav: 'history' },
+    alerts: { title: '预警', sub: 'ALERTS & ANOMALIES', nav: 'history' },
     about: { title: '关于', sub: 'ABOUT & SETTINGS', nav: 'save' },
     help: { title: '观测手册', sub: "OBSERVER'S GUIDE", nav: 'help' },
   };
@@ -1088,26 +1691,36 @@
     const bio = sheet.querySelector('.placard .bio');
     const m = node.metrics;
     if (bio) {
-      const t = (node.online ? '在线' : '离线') + (m ? ' · 已运行 ' + fmtUptime(m.uptime) : '') + ' · ' + osShort(node.os);
+      const nh = nodeHealth(node);
+      const t = (node.online ? '在线' : '离线') + (m ? ' · 已运行 ' + fmtUptime(m.uptime) : '') + ' · ' + osShort(node.os) + (nh.reasons.length ? ' · ' + nh.reasons.map(function (r) { return r.text; }).join(' · ') : '');
       if (bio.textContent !== t) bio.textContent = t;
+    }
+    const netBox = sheet.querySelector('[data-node-net]');
+    if (netBox) {
+      const sig = netSig(node);
+      if (netBox.dataset.sig !== sig) { netBox.dataset.sig = sig; netBox.outerHTML = networkMiniHtml(node); }
     }
   }
 
   function htmlCity(c) {
     const live = clusterLive(c);
+    const ch = clusterHealth(c);
     const country = countryZh(c.code);
     const place = c.label + (country && country !== c.label ? ' · ' + country : '');
     const out = [];
+    const cr = clusterReasonText(c, ch);
     out.push('<div class="placard"><div class="location">' + IC.pin + ' ' + esc(place) + '</div>' +
       '<h2 data-city-title>' + esc(c.label) + ' · ' + live.n + ' 台</h2>' +
-      '<div class="bio" data-city-bio>' + live.on + ' 在线' + (live.on < live.n ? ' · ' + (live.n - live.on) + ' 离线' : '') + ' · 点击任一台查看观测</div></div>');
+      '<div class="bio" data-city-bio>' + live.on + ' 在线' + (live.on < live.n ? ' · ' + (live.n - live.on) + ' 离线' : '') + (ch.state === 'bad' || ch.state === 'warn' ? ' · ' + stateWord(ch.state) + (cr ? '：' + cr : '') : '') + ' · 点击任一台查看观测</div></div>');
     let rows = '';
     for (const n of c.nodes) {
       const cpu = n.metrics ? n.metrics.cpu : null;
+      const nh = nodeHealth(n);
       const sel = S.selected != null && String(S.selected) === String(n.id);
-      rows += '<button type="button" class="pg-node' + (n.online ? '' : ' off') + (sel ? ' chosen' : '') + '" data-node="' + esc(n.id) + '">' +
+      const sub = (n.online ? '在线' : '离线') + (n.group ? ' · ' + esc(n.group) : '') + (nh.reasons.length ? ' · ' + esc(nh.reasons.map(function (r) { return r.text; }).join(' · ')) : '');
+      rows += '<button type="button" class="pg-node' + (n.online ? '' : ' off') + (sel ? ' chosen' : '') + (nh.state === 'bad' ? ' hlth-bad' : nh.state === 'warn' ? ' hlth-warn' : '') + '" data-node="' + esc(n.id) + '" data-health="' + nh.state + '">' +
         '<span class="pg-state"></span>' +
-        '<div><b>' + esc(n.name) + '</b><p>' + (n.online ? '在线' : '离线') + ' · ' + esc(osShort(n.os)) + (n.group ? ' · ' + esc(n.group) : '') + '</p></div>' +
+        '<div><b>' + esc(n.name) + '</b><p>' + sub + '</p></div>' +
         '<div class="pg-load"><em data-city-cpu="' + esc(n.id) + '">' + (cpu == null ? '—' : cpu.toFixed(0) + '%') + '</em>' +
         '<span class="pg-meter"><i data-city-meter="' + esc(n.id) + '" style="width:' + (cpu == null ? 0 : Math.max(2, Math.min(100, cpu))) + '%"></i></span></div>' +
         '</button>';
@@ -1139,15 +1752,44 @@
       if (em) { const t = cpu == null ? '—' : cpu.toFixed(0) + '%'; if (em.textContent !== t) em.textContent = t; }
       if (bar) bar.style.width = (cpu == null ? 0 : Math.max(2, Math.min(100, cpu))) + '%';
       if (row) {
+        const nh = nodeHealth(n);
         row.classList.toggle('off', !n.online);
         row.classList.toggle('chosen', S.selected != null && String(S.selected) === id);
+        row.dataset.health = nh.state;
+        row.classList.toggle('hlth-bad', nh.state === 'bad');
+        row.classList.toggle('hlth-warn', nh.state === 'warn');
+        const p = row.querySelector('p');
+        if (p) {
+          const t = (n.online ? '在线' : '离线') + (n.group ? ' · ' + n.group : '') + (nh.reasons.length ? ' · ' + nh.reasons.map(function (r) { return r.text; }).join(' · ') : '');
+          if (p.textContent !== t) p.textContent = t;
+        }
       }
     }
+  }
+
+  function networkMiniHtml(node) {
+    const nh = nodeHealth(node);
+    const cells = (nh.net && nh.net.cells) || [];
+    let h = '<div class="pg-net-mini" data-node-net data-sig="' + esc(netSig(node)) + '">';
+    h += '<div class="pg-net-mini-h">' + IC.radar + ' <b>网络健康</b><span class="pg-net-mini-st ' + nh.state + '">' + stateWord(nh.state) + '</span></div>';
+    if (nh.reasons.length) h += '<p class="pg-net-mini-r">' + esc(nh.reasons.map(function (r) { return r.text + (r.window ? '（' + r.window + '）' : ''); }).join(' · ')) + '</p>';
+    if (cells.length) h += '<div class="pg-net-mini-c">' + cells.map(function (c) {
+      return '<span class="pg-net"><b>' + esc(c.label) + '</b><span>' + esc(c.lat) + '</span><em class="' + c.cls + '">' + esc(c.lossTxt) + '</em></span>';
+    }).join('') + '</div>';
+    else if (!node.online) h += '<p class="pg-net-mini-r">离线，无网络读数</p>';
+    else if (nh.pingState === 'error') h += '<p class="pg-net-mini-r">线路数据读取失败</p>';
+    else h += '<p class="pg-net-mini-r">线路检测中…</p>';
+    return h + '</div>';
+  }
+  function netSig(node) {
+    const nh = nodeHealth(node);
+    return nh.state + '|' + nh.reasons.map(function (r) { return r.key + ':' + r.sev + ':' + Math.round((r.value || 0) * 10); }).join(',') + '|' + ((nh.net && nh.net.cells) || []).map(function (c) { return c.lat + '/' + c.lossTxt; }).join(',');
   }
 
   function htmlNode(node) {
     const reg = regionOf(node);
     const m = node.metrics;
+    const nh = nodeHealth(node);
     const place = reg ? reg.label : '位置未知';
     const country = reg ? countryZh(reg.code) : '';
     const loc = [place, country && country !== place ? country : ''].filter(Boolean).join(' · ');
@@ -1155,10 +1797,11 @@
     const lines = [];
     lines.push('<div class="placard"><div class="location">' + IC.pin + ' ' + esc(loc || '位置未知') + '</div>' +
       '<h2>' + esc(node.name) + '</h2>' +
-      '<div class="bio">' + (online ? '在线' : '离线') + (m ? ' · 已运行 ' + esc(fmtUptime(m.uptime)) : '') + ' · ' + esc(osShort(node.os)) + '</div></div>');
+      '<div class="bio">' + (online ? '在线' : '离线') + (m ? ' · 已运行 ' + esc(fmtUptime(m.uptime)) : '') + ' · ' + esc(osShort(node.os)) + (nh.reasons.length ? ' · ' + esc(nh.reasons.map(function (r) { return r.text; }).join(' · ')) : '') + '</div></div>');
 
     const f = nodeFields(node).map((x) => field(x[1], x[2], x[3], x[4], x[0]));
     lines.push('<div class="grid">' + f.join('') + '</div>');
+    lines.push(networkMiniHtml(node));
 
     lines.push('<div class="note">' + IC.spark + '<span data-pgnote>' + esc(nodeNote(node)) + '</span></div>');
     lines.push('<div class="row"><button type="button" class="action primary" data-pg-act="dive" data-id="' + esc(node.id) + '">近地观察</button>' +
@@ -1187,7 +1830,7 @@
   }
 
   function historyIssues(n, data) {
-    const row = { lvl: 0, items: [], offMin: 0, runs: 0, cpuPeak: 0, cpuHigh: 0, memHigh: 0, diskHigh: 0 };
+    const row = { lvl: 0, state: 'ok', items: [], reasons: [], offMin: 0, runs: 0, cpuPeak: 0, cpuHigh: 0, memHigh: 0, diskHigh: 0 };
     const pts = (data && data.metrics) || [];
     if (!n.online) {
       row.lvl = 3;
@@ -1195,62 +1838,82 @@
     }
     if (!pts.length) {
       if (n.online) row.items.push('暂无历史数据');
+      row.state = row.lvl >= 3 ? 'bad' : row.lvl === 2 ? 'warn' : row.lvl === 1 ? 'info' : 'ok';
       return row;
     }
     const step = Number(data.step) || 0;
     const stepMin = step ? step / 60 : 6;
+    const nowSec = Math.floor(Date.now() / 1000);
     let offMin = 0, runs = 0, inRun = false;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
       const mins = p.minutes != null && isFinite(p.minutes) ? Number(p.minutes) : stepMin;
-      const deficit = Math.max(0, stepMin - mins);
+      // The newest bucket and the window's first bucket can be partial: a
+      // still-filling 6-minute bucket reports minutes=1..2 and must never be
+      // counted as an offline gap (this used to report all 7 nodes as
+      // "离线/缺桶" for the first ~3 minutes of every 6-minute cycle).
+      const isLast = i === pts.length - 1;
+      const partial = (isLast && p.ts + step > nowSec) || (i === 0 && mins < stepMin);
+      const deficit = partial ? 0 : Math.max(0, stepMin - mins);
       let gapSlots = 0;
       if (i > 0) {
         const dt = p.ts - pts[i - 1].ts;
         if (step && dt > step * 1.5) gapSlots = Math.max(1, Math.round(dt / step) - 1);
       }
       offMin += deficit + gapSlots * stepMin;
-      const bad = (mins < stepMin * 0.5) || gapSlots > 0;
+      const bad = gapSlots > 0 || (!partial && mins < stepMin * 0.5);
       if (bad) { if (!inRun) { runs++; inRun = true; } } else inRun = false;
     }
     row.offMin = offMin; row.runs = runs;
     if (runs > 0 && offMin >= 1) {
       row.items.push('离线/缺桶 ' + runs + ' 次 · 共约 ' + fmtMins(offMin));
-      row.lvl = Math.max(row.lvl, offMin >= 30 ? 3 : 2);
+      row.lvl = Math.max(row.lvl, offMin >= HEALTH.gap.badMin ? 3 : 2);
+      row.reasons.push({ key: 'gap', sev: offMin >= HEALTH.gap.badMin ? 'bad' : 'warn', text: '离线/缺桶 ' + runs + ' 次 · 约 ' + fmtMins(offMin), value: offMin, window: '近 24 小时' });
     }
-    let cpuPeak = 0, cpuAvgHigh = 0, spikeRun = 0, spikeMaxRun = 0;
+    let cpuPeak = 0, cpuAvgHigh = 0, spikeRun = 0, spikeMaxRun = 0, spike95Run = 0, spike95Max = 0;
     for (const p of pts) {
       const avg = Number(p.cpu) || 0;
       const mx = Math.max(Number(p.cpu_max != null ? p.cpu_max : 0) || 0, avg);
       if (mx > cpuPeak) cpuPeak = mx;
-      if (avg >= 80) cpuAvgHigh++;
+      if (avg >= HEALTH.cpu.warn) cpuAvgHigh++;
       if (mx >= 90) { spikeRun++; if (spikeRun > spikeMaxRun) spikeMaxRun = spikeRun; } else spikeRun = 0;
+      if (mx >= HEALTH.cpu.bad) { spike95Run++; if (spike95Run > spike95Max) spike95Max = spike95Run; } else spike95Run = 0;
     }
     row.cpuPeak = cpuPeak; row.cpuHigh = cpuAvgHigh;
     if (cpuAvgHigh > 0) {
-      row.items.push('CPU 高负载 ' + cpuAvgHigh + ' 格 ≥80%（峰值 ' + cpuPeak.toFixed(0) + '%）');
-      row.lvl = Math.max(row.lvl, cpuAvgHigh >= 2 ? 2 : 1);
+      row.items.push('CPU 高负载 ' + cpuAvgHigh + ' 格 ≥' + HEALTH.cpu.warn + '%（峰值 ' + cpuPeak.toFixed(0) + '%）');
+      row.lvl = Math.max(row.lvl, cpuAvgHigh >= 6 ? 3 : cpuAvgHigh >= 2 ? 2 : 1);
+      row.reasons.push({ key: 'cpu', sev: cpuAvgHigh >= 6 ? 'bad' : cpuAvgHigh >= 2 ? 'warn' : 'info', text: 'CPU 高负载 ' + cpuAvgHigh + ' 格 ≥' + HEALTH.cpu.warn + '%', value: cpuAvgHigh, window: '近 24 小时' });
     } else if (spikeMaxRun >= 3) {
       row.items.push('CPU 连续 ' + spikeMaxRun + ' 格峰值 ≥90%（最高 ' + cpuPeak.toFixed(0) + '%）');
-      row.lvl = Math.max(row.lvl, 2);
+      row.lvl = Math.max(row.lvl, spike95Max >= 3 ? 3 : 2);
+      row.reasons.push({ key: 'cpu', sev: spike95Max >= 3 ? 'bad' : 'warn', text: 'CPU 连续 ' + spikeMaxRun + ' 格峰值 ≥90%', value: spikeMaxRun, window: '近 24 小时' });
     }
     const memT = Number(n.mem_total || (n.metrics && n.metrics.mem_total)) || 0;
     const diskT = Number(n.disk_total) || 0;
     let memHigh = 0, diskHigh = 0;
     for (const p of pts) {
-      if (memT > 0 && Number(p.mem_used) / memT >= 0.9) memHigh++;
-      if (diskT > 0 && Number(p.disk_used) / diskT >= 0.9) diskHigh++;
+      if (memT > 0 && Number(p.mem_used) / memT >= HEALTH.mem.warn / 100) memHigh++;
+      if (diskT > 0 && Number(p.disk_used) / diskT >= HEALTH.disk.warn / 100) diskHigh++;
     }
     row.memHigh = memHigh; row.diskHigh = diskHigh;
-    if (memHigh > 0) { row.items.push('内存 ≥90%：' + memHigh + ' 格'); row.lvl = Math.max(row.lvl, memHigh >= 3 ? 2 : 1); }
-    if (diskHigh > 0) { row.items.push('磁盘 ≥90%：' + diskHigh + ' 格'); row.lvl = Math.max(row.lvl, diskHigh >= 3 ? 2 : 1); }
-    if (!row.items.length) row.items.push('近 24 小时运行平稳');
+    if (memHigh > 0) {
+      row.items.push('内存 ≥' + HEALTH.mem.warn + '%：' + memHigh + ' 格'); row.lvl = Math.max(row.lvl, memHigh >= 3 ? 3 : 2);
+      row.reasons.push({ key: 'mem', sev: memHigh >= 3 ? 'bad' : 'warn', text: '内存 ≥' + HEALTH.mem.warn + '%：' + memHigh + ' 格', value: memHigh, window: '近 24 小时' });
+    }
+    if (diskHigh > 0) {
+      row.items.push('磁盘 ≥' + HEALTH.disk.warn + '%：' + diskHigh + ' 格'); row.lvl = Math.max(row.lvl, diskHigh >= 3 ? 3 : 2);
+      row.reasons.push({ key: 'disk', sev: diskHigh >= 3 ? 'bad' : 'warn', text: '磁盘 ≥' + HEALTH.disk.warn + '%：' + diskHigh + ' 格', value: diskHigh, window: '近 24 小时' });
+    }
+    if (!row.items.length) row.items.push('在线与资源：近 24 小时无异常');
+    row.state = row.lvl >= 3 ? 'bad' : row.lvl === 2 ? 'warn' : row.lvl === 1 ? 'info' : 'ok';
     return row;
   }
 
   function alertRowHtml(n, rightText, lvl, sub) {
     const reg = regionOf(n);
-    return '<button type="button" class="pg-alert-row lv-' + lvl + '" data-node="' + esc(n.id) + '">' +
+    const st = lvl === 'bad' ? 'bad' : lvl === 'warn' ? 'warn' : 'ok';
+    return '<button type="button" class="pg-alert-row lv-' + lvl + '" data-node="' + esc(n.id) + '" data-health="' + st + '">' +
       '<span class="pg-state"></span>' +
       '<div><b>' + esc(n.name) + '</b><p>' + esc(sub) + '</p></div>' +
       (rightText ? '<em>' + esc(rightText) + '</em>' : '') +
@@ -1268,39 +1931,93 @@
     if (!S.nodes.length) return '<div class="inset pg-empty"><p>' + esc(S.error || '节点列表为空，暂时没有预警。') + '</p></div>';
     if (S.ops.status === 'idle') loadOps();
     const out = [];
+    const h = fleetHealth();
+    const keyCount = {};
+    for (const k of h.nodes) for (const r of k.reasons) keyCount[r.key] = (keyCount[r.key] || 0) + 1;
+    const reasonBits = ['offline', 'loss', 'latency', 'gap', 'expiry', 'traffic', 'cpu', 'mem', 'disk']
+      .filter(function (k) { return keyCount[k]; }).map(function (k) { return REASON_LABEL[k] + ' ' + keyCount[k]; });
+    const sumHead = h.attention > 0
+      ? '<b>' + h.attention + ' 台需关注</b><span>' + esc((h.badCities ? h.badCities + ' 城异常' : '') + (h.badCities && h.warnCities ? ' · ' : '') + (h.warnCities ? h.warnCities + ' 城注意' : '') + (reasonBits.length ? ' · ' + reasonBits.join(' · ') : '') + (h.worstLoss ? ' · 丢包最高 ' + fmtLossPct(h.worstLoss.value) + '（' + h.worstLoss.name + '）' : '') + (h.worstLatency ? ' · 延迟最高 ' + Math.round(h.worstLatency.value) + ' ms（' + h.worstLatency.name + '）' : '')) + '</span>'
+      : (h.fresh.stale ? '<b>数据已过期</b><span>最后更新 ' + fmtClockSec(h.fresh.updatedAt) + '</span>'
+        : h.pending > 0 ? '<b>线路检测中</b><span>' + h.pending + ' 台待检测</span>'
+          : '<b>当前无异常</b><span>' + h.counts.ok + ' 台正常</span>');
+    out.push('<div class="pg-alert-sum" data-pg-alert-summary>' + sumHead + '<em>分析于 ' + fmtClockSec(S.ops.at || Date.now()) + '</em></div>');
+    if (h.fresh.stale) out.push('<p class="desc pg-stale-note">数据已过期 ' + Math.round((h.fresh.ageMs || 0) / 1000) + ' 秒（最后更新 ' + fmtClockSec(h.fresh.updatedAt) + '）；以下为最后已知状态。</p>');
 
-    // 1) expiry warnings
+    // 1) current issues (1h network + offline + expiry/traffic + current resources)
+    out.push('<h3>当前异常</h3>');
+    const current = h.nodes.filter(function (k) { return k.state === 'bad' || k.state === 'warn'; })
+      .sort(function (a, b) { return (STATE_RANK[b.state] - STATE_RANK[a.state]) || ((b.primary && b.primary.value || 0) - (a.primary && a.primary.value || 0)); });
+    if (current.length) {
+      let rows = '<div class="pg-alert-list pg-alert-current">';
+      for (const k of current) {
+        const node = nodeById(k.id);
+        const reg = node ? regionOf(node) : null;
+        const place = reg ? reg.label : '位置未知';
+        rows += '<button type="button" class="pg-alert-row lv-' + k.state + '" data-node="' + esc(k.id) + '" data-health="' + k.state + '">' +
+          '<span class="pg-state"></span>' +
+          '<div><b>' + esc(k.name) + ' <small>' + esc(place) + '</small></b>' +
+          '<p class="pg-issue-items">' + esc(k.reasons.map(function (r) { return r.text + (r.window ? '（' + r.window + '）' : ''); }).join(' · ')) + '</p></div>' +
+          '<em>' + (k.state === 'bad' ? '异常' : '注意') + '</em></button>';
+      }
+      rows += '</div>';
+      out.push(rows);
+      if (h.pending > 0) out.push('<p class="desc">另有 ' + h.pending + ' 台线路检测中，稍后自动补全。</p>');
+    } else if (!S.loaded) {
+      out.push('<p class="desc">正在读取节点与线路…</p>');
+    } else if (h.pending > 0) {
+      out.push('<div class="inset"><div class="flex"><strong>' + IC.radar + ' 线路检测中…</strong></div><p>' + h.pending + ' 台正在读取三网延迟与丢包；未就绪前不会写成“正常”。</p></div>');
+    } else if (h.pingErrors > 0) {
+      out.push('<p class="desc">有 ' + h.pingErrors + ' 台线路数据读取失败，暂时无法判断网络健康；可在探针列表里重试或稍后再看。</p>');
+    } else {
+      out.push('<p class="desc pg-current-ok">当前无异常 · ' + h.counts.ok + ' 台正常' + (h.warnCities ? '' : '') + '。</p>');
+    }
+
+    // 2) expiry (only ≤30 days shown; the rest folded)
     const ex = [];
     for (const n of S.nodes) {
       const e = expiryInfo(n);
       if (e) ex.push({ n: n, e: e });
     }
     ex.sort(function (a, b) { return a.e.days - b.e.days || (Number(a.n.id) || 0) - (Number(b.n.id) || 0); });
-    out.push('<h3>到期预警</h3>');
+    out.push('<h3>到期提醒</h3>');
     if (!ex.length) {
       out.push('<p class="desc">列表里的节点都没有填写到期时间。</p>');
     } else {
       const overdue = ex.filter(function (x) { return x.e.days < 0; }).length;
       const soon = ex.filter(function (x) { return x.e.days >= 0 && x.e.days <= 30; }).length;
       const week = ex.filter(function (x) { return x.e.days >= 0 && x.e.days <= 7; }).length;
+      const due = ex.filter(function (x) { return x.e.days <= 30; });
+      const later = ex.filter(function (x) { return x.e.days > 30; });
       let sum;
       if (overdue) sum = overdue + ' 台已过期' + (soon ? ' · ' + soon + ' 台 30 天内到期' : '');
       else if (soon) sum = soon + ' 台 30 天内到期' + (week ? '（其中 ' + week + ' 台一周内）' : '') + ' · 最近一台还有 ' + ex[0].e.days + ' 天';
       else sum = '30 天内无到期 · 最近一台还有 ' + ex[0].e.days + ' 天';
       out.push('<p class="desc">' + esc(sum) + '</p>');
-      let rows = '<div class="pg-alert-list">';
-      for (const x of ex) {
-        const reg = regionOf(x.n);
-        const sub = [reg ? reg.label : '位置未知', x.n.expires_at ? '到期 ' + x.n.expires_at : ''].filter(Boolean).join(' · ');
-        rows += alertRowHtml(x.n, x.e.text, x.e.lvl, sub);
+      if (due.length) {
+        let rows = '<div class="pg-alert-list pg-alert-expiry">';
+        for (const x of due) {
+          const reg = regionOf(x.n);
+          const sub = [reg ? reg.label : '位置未知', x.n.expires_at ? '到期 ' + x.n.expires_at : ''].filter(Boolean).join(' · ');
+          rows += alertRowHtml(x.n, x.e.text, x.e.lvl, sub);
+        }
+        rows += '</div>';
+        out.push(rows);
       }
-      rows += '</div>';
-      out.push(rows);
+      if (later.length) {
+        let rows = '';
+        for (const x of later) {
+          const reg = regionOf(x.n);
+          const sub = [reg ? reg.label : '位置未知', x.n.expires_at ? '到期 ' + x.n.expires_at : ''].filter(Boolean).join(' · ');
+          rows += alertRowHtml(x.n, x.e.text, x.e.lvl, sub);
+        }
+        out.push('<details class="pg-exp-more"><summary>其余 ' + later.length + ' 台（30 天以上）</summary><div class="pg-alert-list">' + rows + '</div></details>');
+      }
     }
 
-    // 2) instability from the last 24h of history buckets
-    out.push('<h3>不稳定记录</h3>');
-    out.push('<p class="desc">依据探针近 24 小时的历史桶：离线缺口、CPU 持续高负载与内存/磁盘高水位；再叠加本浏览器现场观察到的掉线。</p>');
+    // 3) 24h history: online + resource stability only (network lives in 当前异常)
+    out.push('<h3>近 24 小时 · 在线与资源</h3>');
+    out.push('<p class="desc">只看离线缺口、CPU 持续高负载与内存/磁盘高水位；网络质量见上方「当前异常」（1 小时窗口），这里不含网络。</p>');
     if (S.ops.status === 'error') {
       out.push('<div class="inset pg-empty"><p>读取历史失败：' + esc(S.ops.error) + '</p><button type="button" class="action" data-pg-act="ops-refresh">重新分析</button></div>');
     } else if (S.ops.status === 'loading') {
@@ -1309,16 +2026,17 @@
       const rows = [];
       for (const n of S.nodes) {
         const d = S.ops.byId[String(n.id)];
-        if (!d) { rows.push({ n: n, lvl: 1, items: ['历史读取失败'], err: true }); continue; }
+        if (!d) { rows.push({ n: n, lvl: 1, state: 'info', items: ['历史读取失败'], err: true }); continue; }
         const r = historyIssues(n, d);
-        rows.push({ n: n, lvl: r.lvl, items: r.items });
+        rows.push({ n: n, lvl: r.lvl, state: r.state, items: r.items });
       }
       rows.sort(function (a, b) { return b.lvl - a.lvl || (Number(a.n.id) || 0) - (Number(b.n.id) || 0); });
-      let html = '<div class="pg-alert-list">';
+      let html = '<div class="pg-alert-list" data-pg-alert-24h>';
       for (const r of rows) {
         const reg = regionOf(r.n);
         const place = reg ? reg.label : '位置未知';
-        html += '<div class="pg-alert-row pg-issue lv-' + r.lvl + '">' +
+        const st = r.lvl >= 3 ? 'bad' : r.lvl === 2 ? 'warn' : r.lvl === 1 ? 'info' : 'ok';
+        html += '<div class="pg-alert-row pg-issue lv-' + st + '" data-health="' + (st === 'info' ? 'ok' : st) + '">' +
           '<span class="pg-state"></span>' +
           '<div><b>' + esc(r.n.name) + ' <small>' + esc(place) + '</small></b>' +
           '<p class="pg-issue-items">' + esc(r.items.join(' · ')) + '</p></div></div>';
@@ -1326,10 +2044,10 @@
       html += '</div>';
       out.push(html);
       if (S.ops.failed) out.push('<p class="desc">有 ' + S.ops.failed + ' 台的历史读取失败' + (S.ops.error ? '：' + esc(S.ops.error) : '') + '。</p>');
-      out.push('<div class="row"><button type="button" class="action" data-pg-act="ops-refresh">重新分析</button><span class="desc" style="margin:0;align-self:center">数据每 5 分钟自动过期，不会请求外部服务</span></div>');
+      out.push('<div class="row"><button type="button" class="action" data-pg-act="ops-refresh">重新分析</button><span class="desc" style="margin:0;align-self:center">分析于 ' + fmtClockSec(S.ops.at) + ' · 数据每 5 分钟自动过期，不会请求外部服务</span></div>');
     }
 
-    // 3) transitions observed live by this browser (stored locally)
+    // 4) transitions observed live by this browser (stored locally)
     out.push('<h3>现场记录</h3>');
     if (!S.transitions.length) {
       out.push('<p class="desc">这个浏览器还没有观察到掉线或恢复——页面开着时，探针在线状态的变化会记在这里（只保存在本机缓存）。</p>');
@@ -1338,7 +2056,7 @@
       for (const ev of S.transitions.slice(0, 12)) {
         const down = ev.kind === 'down';
         const right = (!down && ev.dur != null) ? '离线 ' + fmtMins(ev.dur / 60) : '';
-        tr += '<div class="pg-alert-row pg-issue lv-' + (down ? 'bad' : 'ok') + '">' +
+        tr += '<div class="pg-alert-row pg-issue lv-' + (down ? 'bad' : 'ok') + '" data-health="' + (down ? 'bad' : 'ok') + '">' +
           '<span class="pg-state"></span>' +
           '<div><b>' + esc(ev.name || ('节点 #' + ev.id)) + '</b><p class="pg-issue-items">' + (down ? '离线' : '恢复') + ' · ' + esc(fmtDayClock(ev.t / 1000)) + '</p></div>' +
           (right ? '<em>' + esc(right) + '</em>' : '') + '</div>';
@@ -1390,6 +2108,7 @@
     S.ops.error = errMsg;
     S.ops.status = failed === ids.length ? 'error' : 'ready';
     if (S.panel === 'alerts') renderPanel(false);
+    refreshHealthUI();
   }
 
   function loadTransitions() {
@@ -1433,42 +2152,64 @@
   }
 
   function htmlAbout() {
-    const on = S.nodes.filter((n) => n.online).length;
+    const h = fleetHealth();
     const site = (S.me && S.me.site_name) || '';
     const days = S.me && S.me.history_days != null ? S.me.history_days + ' 天' : '—';
+    const freshTxt = h.fresh.stale
+      ? '数据已过期 · 最后更新 ' + fmtClockSec(h.fresh.updatedAt)
+      : (h.fresh.wsOpen ? '实时推送 · 每 2 秒' : '轮询 · 每 5 秒') + ' · 最后更新 ' + fmtClockSec(h.fresh.updatedAt);
     return '<div class="placard"><div class="location">' + IC.pin + ' 站点</div>' +
       '<h2>' + esc(site || '洄星 · PELAGIA') + '</h2>' +
       '<div class="bio">洄星 · PELAGIA · 探针主题</div></div>' +
       '<div class="inset">' +
-      '<div class="flex"><strong>' + IC.radar + ' 节点</strong><span>' + (S.loaded ? on + ' / ' + S.nodes.length + ' 在线' : '读取中…') + '</span></div>' +
-      '<div class="flex"><strong>数据通道</strong><span>' + (S.error ? esc(S.error) : (S.wsOpen ? '实时推送 · 每 2 秒' : '轮询 · 每 5 秒')) + '</span></div>' +
+      '<div class="flex"><strong>' + IC.radar + ' 机群</strong><span>' + (S.loaded ? h.online + ' / ' + h.total + ' 在线 · ' + h.attention + ' 台需关注' : '读取中…') + '</span></div>' +
+      '<div class="flex"><strong>数据通道</strong><span>' + esc(freshTxt) + '</span></div>' +
       '<div class="flex"><strong>历史保留</strong><span>' + esc(days) + '</span></div>' +
-      '<div class="flex"><strong>城市星标</strong><span>' + (S.clusters.size || 0) + ' 座 · ' + S.nodes.length + ' 台</span></div>' +
+      '<div class="flex"><strong>城市星标</strong><span>' + (h.clusters.length || 0) + ' 座 · ' + h.total + ' 台</span></div>' +
       '</div>' +
+      '<h3>怎么读这台探针</h3>' +
+      '<p class="desc">首屏状态台先给结论与最差值：有几城/几台需关注、丢包最高多少、延迟最高多少、数据几秒前更新。星标与标签按健康变色并写出原因；底部「机群」条始终列出全部机器（异常在前），星球背面的城市会在左右边缘给出指示。底部探针条左端的「探针事件」（手机在顶部状态台下方）只播当前异常与摘要，不再用“正常”稀释异常。预警面板第一屏是「当前异常」，其后才是到期与近 24 小时在线/资源历史。</p>' +
+      '<h3>状态口径</h3>' +
+      '<div class="pg-legend-list">' +
+      '<div><i class="pg-lg-ok"></i><b>正常</b><span>在线、线路就绪，无下列原因；延迟 &lt;180 ms 且丢包 ≤1%</span></div>' +
+      '<div><i class="pg-lg-warn"></i><b>注意</b><span>丢包 &gt;1%（或最差线路 ≥5%）、延迟 ≥180 ms、流量 ≥80%、到期 ≤30 天、内存/磁盘当前 ≥90%</span></div>' +
+      '<div><i class="pg-lg-bad"></i><b>异常</b><span>离线、丢包 ≥5%（或最差线路 ≥10%）、延迟 ≥250 ms、流量 ≥95%、到期 ≤7 天、CPU ≥95%、内存/磁盘 ≥95%</span></div>' +
+      '<div><i class="pg-lg-unknown"></i><b>检测中 / 数据不足</b><span>线路尚未返回或读取失败；不显示为绿点，也不写“正常”</span></div>' +
+      '<div><i class="pg-lg-stale"></i><b>数据过期</b><span>超过 15 秒没有新数据或接口报错；显示最后更新时间，不再写“实时推送”</span></div>' +
+      '</div>' +
+      '<p class="desc">丢包取近 1 小时（每格 6 分钟）；延迟取各探测任务最新一次有效值的均值；星标/聚类按成员最严重状态判定，不被平均稀释。近 24 小时历史只用于「在线与资源」（离线缺口、CPU 持续 ≥80%、内存/磁盘持续 ≥90%），不计入当前异常数；当前未完成的 6 分钟桶不会算作缺口。</p>' +
       '<h3>关于</h3>' +
-      '<p class="desc">大陆按真实地球重塑，雪线、森林与鹿群在 40,962 格的地球上自行演化。每台服务器是一枚落在真实城市上的星标：在线暖金，离线绯红。</p>' +
-      '<h3>数据</h3>' +
-      '<p class="desc">只读取探针的公开接口（站点信息、节点列表、实时推送与单节点历史）；界面与资源随主题自带，不请求任何外部服务。</p>';
+      '<p class="desc">大陆按真实地球重塑，雪线、森林与鹿群在 40,962 格的地球上自行演化。每台服务器是一枚落在真实城市上的星标：正常暖金、注意琥珀、异常珊瑚红、离线暗珊瑚、无数据中性灰。生态是这台探针的环境与气质，不参与、也不污染探针口径。</p>' +
+      '<h3>数据与隐私</h3>' +
+      '<p class="desc">只读取探针的公开接口（站点信息、节点列表、实时推送与单节点历史）；界面与资源随主题自带，不请求任何外部服务。掉线/恢复现场只保存在本机浏览器（最多 40 条），不上传；无主题设置项。</p>' +
+      '<h3>兼容与降级</h3>' +
+      '<p class="desc">需要 Monitor hub 1.3.2+（完整字段建议 1.6+），需要 WebGL 2。不支持 WebGL 2 时自动进入纯列表模式（状态台、机群条、列表、预警、详情仍可用）；系统开启“减弱动态效果”时暂停星球演化与自动环绕，数据仍照常刷新。详见 README。</p>';
   }
 
   function htmlHelp() {
     const phone = window.innerWidth <= 700;
+    const openListTxt = phone ? '点底部导航第 1 项「节点」或机群条末尾的「全部 N 台」' : '按 L 键、或点左栏第 1 项「节点」/ 机群条末尾的「全部 N 台」';
     const opText = phone
-      ? '点底部导航第 1 项「节点」（未选中节点时）打开悬浮的探针列表；探针后台在右上角齿轮按钮（新标签页打开 /admin/，仅授权网络可访问）；点任意卡片进入该节点的详情：九格信息、六张资源曲线与「网络延迟」页签（三网延迟 + 各探测点延迟曲线，1 小时 / 24 小时 / 7 天），列表卡片上也会直接显示三网延迟与丢包；详情表头的「在星球上定位」会关掉悬浮层、把镜头转向这台机器并打开原位观测。点左上返回或 × 关闭悬浮层；详情里点返回回到列表。'
-      : '按 1–5 打开左栏面板；按 Tab 键、或点左栏第 1 项「节点」（未选中节点时）开关悬浮的探针列表；探针后台在右上角齿轮按钮（新标签页打开 /admin/，仅授权网络可访问）；点任意卡片进入该节点的详情：九格信息、六张资源曲线与「网络延迟」页签（三网延迟 + 各探测点延迟曲线，1 小时 / 24 小时 / 7 天），列表卡片上也会直接显示三网延迟与丢包；详情表头的「在星球上定位」会关掉悬浮层、把镜头转向这台机器并打开左栏原位观测。左上返回或 Esc 回列表，再按 Esc 关闭。';
+      ? '手机：底部导航依次是 节点 / 图层 / 生态 / 预警 / 关于；状态台与机群条在顶部，可横向滑动机群条点任意一台。'
+      : '按 1–5 打开左栏面板；按 L 打开或关闭探针列表（Tab 现在只用于在页面控件间移动焦点）；按 Esc 关闭列表/面板；空格暂停/继续演化；A 自动环绕；R 回到轨道；? 打开本手册。';
     return '<article>' +
-      '<h3>一颗活着的真实地球</h3>' +
-      '<p>' + (phone ? '单指拖动旋转，双指捏合缩放。轻点星标看节点，轻点地表看当地生态。' : '拖动星球旋转，滚轮向前靠近，点击地表读取当地生态；点击金色星标打开节点观测。按住 Shift 拖动，或按 T 斜看地平线。') + '</p>' +
-      '<p>左栏第一项「节点」：没有选中节点时打开探针列表悬浮层，选中节点后显示它的原位观测（「近地观察」拉近镜头，「完整详情」打开悬浮层的曲线与历史）；关闭观测面板或详情卡片会取消选中，标题恢复为站点名。第四项是到期预警与不稳定记录：按剩余天数排出的到期清单，以及依据近 24 小时历史桶算出的离线缺口、CPU 持续高负载与内存/磁盘高水位，外加本浏览器现场看到的掉线/恢复记录。</p>' +
-      '<h3>星标与节点</h3>' +
-      '<p>每台服务器按城市落点：一座城市一枚主星标，星标旁的数字徽标是这座城市里的服务器台数。悬停可看这台城市的名单；点击后镜头会平滑靠近，主星标展开成按台排列的小星标（细线指回城市），同时打开城市面板逐台选择；把镜头拉近到任何多台城市也会自动展开。暖金色 = 在线，绯红 = 离线，金中带红 = 部分在线。也可随时' + (phone ? '点底部导航第 1 项「节点」（未选中节点时）' : '用 Tab 键或左栏第 1 项（未选中节点时）') + '打开探针列表逐台查看。</p>' +
-      '<h3>让星球继续演化</h3>' +
-      '<p>「生态」里的雨水、干旱、播种、林火、鹿群、狐狸、珊瑚与鱼群都会真的改变这颗星球；「图层」可以切换温度、湿度、森林、积雪等观测色，以及昼夜与云雨。底部时间条控制演化速度。</p>' +
-      '<h3>探针优先</h3>' +
-      '<p>品牌下方是实时状态胶囊（在线数 / 平均延迟 / 实时推送或轮询），点击打开探针列表；左下角「探针事件」会轮播离线/恢复、到期、流量 ≥80%、丢包 ≥5% 与高延迟节点，点击直达对应节点或预警面板；「预警」有异常时会亮起数字角标。星标旁的圆点颜色表示网络健康（按城市平均）：绿 = 正常，金 = 延迟 ≥180ms 或平均丢包 >1%，红 = 平均丢包 ≥5% 或延迟 ≥250ms（离线仍为珊瑚红）。节点详情九格下方还有「可用率 / 延迟均值 / 延迟峰值 / 丢包」探测概览。</p>' +
-      '<h3>操作</h3>' +
-      '<p>右上是声音、无界面照片、沉浸观赏、全屏、探针后台与本手册；右侧竖排是返回轨道、自动环绕、俯视/斜视与缩放。' + opText + '</p>' +
-      '<p class="desc">只读取探针公开接口的数据；不需要登录，也不请求任何外部服务。</p>' +
+      '<h3>先读机群（探针优先）</h3>' +
+      '<p>左上状态台是结论：<b>N 城异常 / M 台需关注 · 在线数</b>，下面一行是最好的判读线索：丢包最高、延迟最高、最后更新与通道。加载中写“检测中”，断网或超 15 秒写“数据已过期”，都不写“正常”。数据未检测完时，机群不会先显示绿色。</p>' +
+      '<p>底部的「机群」条（手机在顶部，可横滑）始终列出全部机器：异常在前并写出原因（丢包 / 延迟 / 离线 / 到期 / 流量），健康只写城市/短名；点任意一枚芯片直接定位并打开该台观测，点末尾「全部 N 台」打开探针列表。星球转到背面或出画时，左右边缘会出现城市指示（如 <b>Tokyo · 3 · 丢包 8.4% ↻</b>），点它转过去；异常城市不会因为镜头角度而消失。</p>' +
+      '<p>「探针事件」只播当前异常与异常摘要：如「Tokyo 丢包 17%」「异常概览 · 3 台需关注」；没有异常时才显示「全部正常」。点事件直达对应节点，点摘要打开预警。</p>' +
+      '<h3>星标、颜色与阈值</h3>' +
+      '<p>每台服务器按城市落点：一座城市一枚主星标，徽标是台数；点开后按台展开（细线指回城市），同时打开城市面板逐台看原因与三网读数。星标本体、光晕、光柱按健康变色：<b>正常暖金、注意琥珀、异常珊瑚红、离线暗珊瑚、检测中/失败中性灰</b>；标签直接写原因（如 <b>Tokyo · 3 · 丢包 8.4%</b>）。丢包 ≥5% 会出现<b>断裂光环 + 静电</b>，高延迟 ≥250 ms 出现<b>慢脉冲环与薄雾</b>，离线是<b>余烬</b>；这些只影响星标近地显示，不改变生态、存档与时钟。</p>' +
+      '<p>悬停星标、城市标签或底部机群条芯片，可看该台的延迟与丢包（以及 CPU）；点开看原因与三网读数。</p>' +
+      '<p><b>阈值</b>：丢包 注意 &gt;1% / 异常 ≥5%（最差线路 5% / 10% 兜底）；延迟 注意 ≥180 ms / 异常 ≥250 ms；流量 80% / 95%；到期 30 天 / 7 天；CPU 95%、内存/磁盘 90% / 95%（当前值；24 小时持续高水位见预警）。丢包是近 1 小时窗口，延迟是最新一次；星标/聚类按成员最严重状态判定，不被平均稀释。</p>' +
+      '<h3>列表、详情与预警</h3>' +
+      '<p>' + (phone ? '底部导航第 1 项「节点」' : '左栏第 1 项「节点」') + '：未选中节点时打开探针列表，选中节点后显示原位观测（含网络健康块）；「完整详情」打开曲线与历史。' + openListTxt + '。列表按风险排序（异常/注意在前），卡片带异常原因徽标与「全部 / 只看异常」筛选；头部汇总写「N 台 · N 在线 · N 台异常（N 城）· 最后更新」。点任意卡片进入详情：九格读数、探测概览（探针在线率 / 延迟均值 / 峰值 / 丢包，随 1 小时 / 24 小时 / 7 天切换）、资源与网络延迟页签；「在星球上定位」把镜头转到该城。</p>' +
+      '<p>「预警」面板第一段是<b>当前异常</b>（离线、1h 丢包/延迟、到期、流量、当前资源），随后是<b>近 24 小时 · 在线与资源</b>（不含网络；当前未完成的 6 分钟桶不算缺口）、<b>到期提醒</b>（30 天内展开，其余折叠）与<b>现场记录</b>（只存本机）。导航「预警」角标 = 当前需关注台数（与状态台/列表/机群条同数）。</p>' +
+      '<h3>让星球继续演化（仅画面）</h3>' +
+      '<p>演化时钟不再占画面中心：右上角 <b>演化 1×</b> 胶囊（手机在右侧下方）打开小面板，里面有暂停/继续、1× 5× 20× 60× 与当前「第 N 年 · 季节」；「生态」里的雨水、干旱、播种、林火、鹿群、狐狸、珊瑚与鱼群仍会真的改变星球，但<b>只影响生态与画面，不影响探针数据，也不会触发探针告警</b>；暂停演化不再停掉镜头自动环绕。「图层」切换的是地表观测色（温度/湿度/森林/积雪等），与探针健康层互不干扰。</p>' +
+      '<h3>操作与降级</h3>' +
+      '<p>' + opText + '</p>' +
+      '<p>右上：声音、无界面照片、沉浸观赏、全屏、探针后台、手册；右侧：返回轨道、自动环绕、俯视/斜视、缩放。沉浸观赏会连同探针层一起收起，退出恢复。不支持 WebGL 2 时自动进入<b>纯列表模式</b>：状态台、机群条、按风险排序的机器卡片、列表、预警与详情仍可用。系统开启“减弱动态效果”时，星球暂停演化与自动环绕、探针场静态、事件不轮播，数据仍实时刷新。</p>' +
+      '<p class="desc">只读取探针公开接口的数据；不需要登录，也不请求任何外部服务。需要 Monitor hub 1.3.2+（完整字段建议 1.6+）。</p>' +
       '</article>';
   }
 
@@ -1516,6 +2257,7 @@
     const panel = document.getElementById('panel');
     const hud = document.getElementById('hud');
     if (!panel || !hud) return;
+    closeEvoPop();
     resetAppPanel();
     S.panel = mode;
     panel.hidden = false;
@@ -1524,6 +2266,7 @@
     const helpBtn = document.getElementById('help');
     if (helpBtn) helpBtn.classList.toggle('active', mode === 'help');
     renderPanel(true);
+    placeStatusPill();
   }
 
   function closePanel(opts) {
@@ -1539,6 +2282,18 @@
     S.panel = '';
     if (wasCity) { S.expandedCluster = ''; S.cityKey = ''; }
     if (wasNode && !(opts && opts.keepSelection)) clearSelection();
+    restoreAutoOrbit();
+    placeStatusPill();
+  }
+
+  // Selecting a star / city pauses the automatic orbit so the camera can fly to
+  // it; closing the panel gives the orbit back if the visitor had not turned it
+  // off with A / the orbit button. Reduced motion keeps auto off.
+  function restoreAutoOrbit() {
+    if (PG && !S.flat && !S.reduceMotion && S.selAutoWas === true) {
+      try { PG.view.auto = true; } catch (e) { /* ignore */ }
+    }
+    S.selAutoWas = null;
   }
 
   function togglePanel(mode) {
@@ -1549,6 +2304,7 @@
   function openNodeEntry() {
     if (S.panel === 'node') { closePanel(); return; }
     if (S.panel) closePanel();
+    if (S.flat) { openList(); return; }
     if (S.selected != null && nodeById(S.selected)) openPanel('node');
     else openList();
   }
@@ -1564,17 +2320,21 @@
   function openCluster(key) {
     const c = S.clusters.get(key);
     if (!c) return;
+    closeEvoPop();
     if (c.nodes.length === 1) { selectNode(c.nodes[0].id); return; }
     S.expandedCluster = key;
     S.cityKey = key;
     S.touched = true;
     S.hover = null; S.hoverNode = null;
     if (tipEl) { S.tipKey = ''; tipEl.classList.add('hidden'); }
-    try {
-      PG.view.auto = false;
-      PG.view.goto(c.dir, Math.min(PG.view.alt, 15.2), PG.view.tilt);
-      if (c.dir.dot(PG.state.f.sun) < 0.2) PG.state.sunMode = 'day';
-    } catch (e) { /* ignore */ }
+    if (PG && c.dir) {
+      if (S.selAutoWas == null) S.selAutoWas = PG.view.auto;
+      try {
+        PG.view.auto = false;
+        PG.view.goto(c.dir, Math.min(PG.view.alt, 15.2), PG.view.tilt);
+        if (c.dir.dot(PG.state.f.sun) < 0.2) PG.state.sunMode = 'day';
+      } catch (e) { /* ignore */ }
+    }
     openPanel('city');
   }
 
@@ -1582,13 +2342,15 @@
     opts = opts || {};
     const node = nodeById(id);
     if (!node) return;
+    closeEvoPop();
     S.selected = String(id);
     S.hover = null; S.hoverNode = null;
     if (tipEl) { S.tipKey = ''; tipEl.classList.add('hidden'); }
     const c = clusterOfNode(id);
+    if (PG && S.selAutoWas == null) S.selAutoWas = PG.view.auto;
     if (c) {
       S.expandedCluster = c.key;
-      if (opts.fly !== false) {
+      if (opts.fly !== false && PG && c.dir) {
         try {
           PG.view.auto = false;
           PG.view.goto(c.dir, Math.min(PG.view.alt, PG.view.homeDist * 0.46), PG.view.tilt);
@@ -1596,8 +2358,8 @@
         } catch (e) { /* ignore */ }
       }
     }
-    for (const m of S.members.values()) m.labelEl.classList.toggle('sel', m.id === String(id));
-    for (const k of S.clusters.values()) k.labelEl.classList.toggle('sel', k.nodes.length === 1 && String(k.nodes[0].id) === String(id));
+    for (const m of S.members.values()) if (m.labelEl) m.labelEl.classList.toggle('sel', m.id === String(id));
+    for (const k of S.clusters.values()) if (k.labelEl) k.labelEl.classList.toggle('sel', k.nodes.length === 1 && String(k.nodes[0].id) === String(id));
     applyTitle();
     if (opts.panel !== false) openPanel('node');
   }
@@ -1608,13 +2370,15 @@
     S.expandedCluster = '';
     S.cityKey = '';
     if (tipEl) { S.tipKey = ''; tipEl.classList.add('hidden'); }
-    for (const m of S.members.values()) m.labelEl.classList.remove('sel');
-    for (const c of S.clusters.values()) c.labelEl.classList.remove('sel');
+    for (const m of S.members.values()) if (m.labelEl) m.labelEl.classList.remove('sel');
+    for (const c of S.clusters.values()) if (c.labelEl) c.labelEl.classList.remove('sel');
     applyTitle();
     if (S.panel === 'node') closePanel({ keepSelection: true });
+    else restoreAutoOrbit();
   }
 
   function diveToSelected(id) {
+    if (S.flat || !PG) { openNodeDetail(id); return; }
     const c = clusterOfNode(id);
     if (!c) { notice('这台节点还没有定位到城市，无法近地观察'); return; }
     closePanel({ keepSelection: true });
@@ -1628,42 +2392,91 @@
   }
 
   /* ---------------- app wiring ---------------- */
-  function fitInitialView() {
-    if (S.viewFitted || S.touched) return;
-    const cs = Array.from(S.clusters.values());
-    if (cs.length < 2) return;
-    S.viewFitted = true;
+  function clusterWeight(c) {
+    const ch = clusterHealth(c);
+    const base = Math.max(1, c.nodes.length);
+    // Abnormal clusters dominate regardless of size: one warn city beats three
+    // healthy nodes, and a bad city beats every healthy/pending combination.
+    if (ch.state === 'bad') return 200 + base * 4;
+    if (ch.state === 'warn') return 100 + base * 2;
+    if (ch.state === 'unknown') return 1;
+    return base;
+  }
+
+  function fitInitialView(force) {
+    if (!PG || S.flat || S.touched) return false;
+    if (S.viewFitted && !force) return false;
+    if (force && S.healthFitDone) return false;
+    const cs = Array.from(S.clusters.values()).filter(function (c) { return !!c.dir; });
+    if (cs.length < 2) return false;
     const dirs = cs.map((c) => c.dir);
-    const weights = cs.map((c) => (c.online > 0 ? 1 : 0.55));
-    const cands = [];
-    for (let i = 0; i < dirs.length; i++) {
-      cands.push(dirs[i]);
-      for (let j = i + 1; j < dirs.length; j++) {
-        if (dirs[i].dot(dirs[j]) > 0.15) {
-          const v = dirs[i].clone().add(dirs[j]);
-          if (v.lengthSq() > 1e-6) cands.push(v.normalize());
+    const weights = cs.map(clusterWeight);
+    const chs = cs.map(clusterHealth);
+    let best = null;
+    // 1) Anything abnormal: center the worst cluster itself (bad beats warn, then
+    //    weight / affected members / node count). No pair averaging — with Tokyo
+    //    and Ashburn both bad, a Tokyo+San Jose midpoint pulled focus off Tokyo and
+    //    left no city at the centre. Edge markers cover whatever ends up off-centre.
+    const abn = cs.map(function (_, i) { return i; })
+      .filter(function (i) { return chs[i].state === 'bad' || chs[i].state === 'warn'; })
+      .sort(function (i, j) {
+        return (STATE_RANK[chs[j].state] - STATE_RANK[chs[i].state])
+          || (weights[j] - weights[i])
+          || ((chs[j].badN + chs[j].warnN) - (chs[i].badN + chs[i].warnN))
+          || (cs[j].nodes.length - cs[i].nodes.length);
+      });
+    if (abn.length) {
+      best = dirs[abn[0]].clone().normalize();
+    } else {
+      // 2) All healthy: cover as many nodes as possible (single cluster or a pair).
+      const cands = [];
+      for (let i = 0; i < dirs.length; i++) {
+        cands.push(dirs[i]);
+        for (let j = i + 1; j < dirs.length; j++) {
+          if (dirs[i].dot(dirs[j]) > 0.15) {
+            const v = dirs[i].clone().add(dirs[j]);
+            if (v.lengthSq() > 1e-6) cands.push(v.normalize());
+          }
         }
       }
+      const score = (c) => {
+        let sc = 0;
+        for (let i = 0; i < dirs.length; i++) {
+          const q = c.dot(dirs[i]);
+          if (q > 0.22) sc += weights[i] * (q - 0.22);
+        }
+        return sc;
+      };
+      let bs = -1;
+      for (const c of cands) { const sc = score(c); if (sc > bs) { bs = sc; best = c; } }
     }
-    const score = (c) => {
-      let s = 0;
-      for (let i = 0; i < dirs.length; i++) {
-        const q = c.dot(dirs[i]);
-        if (q > 0.22) s += weights[i] * (q - 0.22);
-      }
-      return s;
-    };
-    let best = null, bs = -1;
-    for (const c of cands) { const sc = score(c); if (sc > bs) { bs = sc; best = c; } }
-    if (!best) return;
+    if (!best) return false;
     const cur = PG.view.focus ? PG.view.focus.clone().normalize() : null;
-    const cs0 = cur ? score(cur) : 0;
-    if (bs > cs0 * 1.12 + 0.05) {
+    const cs0 = cur ? cur.dot(best) : 0;
+    if (force || cs0 < 0.9) {
       const wasAuto = PG.view.auto;
       try {
         PG.view.goto(best, Math.max(PG.view.alt, PG.view.homeDist), 0, true);
-        if (wasAuto) PG.view.auto = true;
+        if (wasAuto && !S.reduceMotion) PG.view.auto = true;
+        else PG.view.auto = false;
       } catch (e) { /* ignore */ }
+      S.viewFitted = true;
+      return true;
+    }
+    return false;
+  }
+
+  function maybeFitHealth() {
+    if (!PG || S.flat || S.touched || S.healthFitDone) return;
+    if (!S.loaded || !S.nodes.length) return;
+    const h = fleetHealth();
+    const age = S.pingStartedAt ? Date.now() - S.pingStartedAt : 0;
+    if (h.attention > 0) {
+      if (h.pending === 0 || age > 2500) {
+        if (fitInitialView(true)) S.healthFitDone = true;
+      }
+    } else if (h.pending === 0 && S.pingStartedAt) {
+      if (fitInitialView(true) || S.viewFitted) S.healthFitDone = true;
     }
   }
 
@@ -1676,117 +2489,196 @@
     return n ? { avg: sum / n, n: n } : { avg: null, n: 0 };
   }
 
-  function updateStatusPill() {
-    if (!statusEl) return;
-    let cls = '', main = '', sub = '';
+  function statusModel(h) {
+    h = h || fleetHealth();
+    const bits = [];
+    if (h.badCities > 0) bits.push(h.badCities + ' 城异常');
+    else if (h.warnCities > 0) bits.push(h.warnCities + ' 城注意');
+    if (h.counts.bad > 0) bits.push(h.counts.bad + ' 台异常');
+    if (h.counts.warn > 0) bits.push(h.counts.warn + ' 台注意');
+    let offN = 0;
+    for (const k of h.nodes) if (!k.online) offN++;
+    if (offN > 0) bits.push('离线 ' + offN);
+    // Non-network reasons (gap / expiry / traffic / current resources) also answer
+    // "why is it amber?" in the first line, e.g. 1 城注意 · 1 台注意 · 离线/缺桶 1.
+    const extraKeys = ['gap', 'expiry', 'traffic', 'cpu', 'mem', 'disk'];
+    const extraCount = {};
+    for (const k of h.nodes) for (const r of k.reasons) if (extraKeys.indexOf(r.key) >= 0) extraCount[r.key] = (extraCount[r.key] || 0) + 1;
+    for (const key of extraKeys) if (extraCount[key]) bits.push(REASON_LABEL[key] + ' ' + extraCount[key]);
+    if (!bits.length && h.attention > 0) bits.push(h.attention + ' 台需关注');
+    let state = h.state;
+    if (!S.loaded) state = S.error && !S.nodes.length ? 'error' : 'loading';
+    else if (h.fresh.stale) state = 'stale';
+    else if (h.counts.bad > 0) state = 'bad';
+    else if (h.counts.warn > 0) state = 'warn';
+    else if (h.pending > 0 && h.pingErrors === 0) state = 'loading';
+    else if (h.pingErrors > 0 || h.counts.unknown > 0) state = 'unknown';
+    else state = 'ok';
+    let main, subBits = [];
     if (!S.loaded && !S.nodes.length) {
-      if (S.error) { cls = 'bad'; main = '探针读取失败'; }
-      else main = '正在读取探针…';
+      main = S.error ? '探针读取失败' : '正在读取探针…';
+    } else if (state === 'stale') {
+      main = '数据过期 ' + Math.round((h.fresh.ageMs || 0) / 1000) + ' 秒' + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · ' + h.online + '/' + h.total + ' 在线';
+    } else if (h.counts.bad > 0 || h.counts.warn > 0) {
+      main = bits.join(' · ') + ' · ' + h.online + '/' + h.total + ' 在线';
+    } else if (state === 'loading') {
+      main = '检测中 · ' + h.online + '/' + h.total + ' 在线';
+    } else if (state === 'unknown') {
+      main = '网络数据不足 · ' + h.online + '/' + h.total + ' 在线';
+    } else if (h.pending === 0 && h.counts.ok === h.total && h.total > 0) {
+      main = '全部正常 · ' + h.online + '/' + h.total + ' 在线';
     } else {
-      const total = S.nodes.length;
-      const on = S.nodes.filter(function (x) { return x.online; }).length;
-      const off = total - on;
-      const fn = fleetNet();
-      const latTxt = fn.avg != null ? Math.round(fn.avg) + ' ms' : '延迟 …';
-      const conn = S.wsOpen ? '实时推送' : '轮询';
-      if (!total) main = '暂无节点';
-      else {
-        main = on + '/' + total + ' 在线';
-        sub = (off ? off + ' 离线 · ' : '') + latTxt + ' · ' + conn;
-        cls = off ? 'warn' : '';
-      }
+      main = h.online + '/' + h.total + ' 在线';
     }
-    const html = '<span class="pg-st-dot"></span><b>' + esc(main) + '</b>' + (sub ? '<i>' + esc(sub) + '</i>' : '');
+    if (h.attention > 0) {
+      if (h.worstLoss && h.worstLoss.value > 0) subBits.push('丢包最高 ' + fmtLossPct(h.worstLoss.value));
+      if (h.worstLatency) subBits.push('延迟最高 ' + Math.round(h.worstLatency.value) + ' ms');
+    } else if (state === 'ok' || state === 'loading') {
+      if (h.worstLoss) subBits.push('最差丢包 ' + fmtLossPct(h.worstLoss.value));
+      if (h.worstLatency) subBits.push('最差延迟 ' + Math.round(h.worstLatency.value) + ' ms');
+    }
+    if (state === 'loading' && h.total) subBits.push('线路 ' + Math.max(0, h.total - h.pending - h.pingErrors) + '/' + h.total + ' 就绪');
+    if (state === 'unknown' && h.pingErrors > 0) subBits.push(h.pingErrors + ' 台线路读取失败');
+    if (S.loaded) {
+      if (state === 'stale') {
+        subBits.push('最后更新 ' + fmtClockSec(h.fresh.updatedAt) + ' · 数据中断' + (h.fresh.error ? '（' + h.fresh.error + '）' : ''));
+      } else {
+        subBits.push('最后更新 ' + fmtClockSec(h.fresh.updatedAt) + ' · ' + fmtAgeSec((h.fresh.ageMs || 0) / 1000) + ' · ' + (h.fresh.wsOpen ? '实时推送' : '轮询'));
+      }
+    } else if (S.error) {
+      subBits.push(S.error);
+    }
+    const sub = subBits.join(' · ');
+    const title = main + (sub ? ' · ' + sub : '') + ' · 点击' + (h.attention > 0 ? '查看预警' : '打开探针列表');
+    return { state: state, main: main, sub: sub, title: title, health: h };
+  }
+
+  function updateStatusPill(h) {
+    if (!statusEl) return;
+    const m = statusModel(h);
+    S.statusModel = m;
+    const html = '<span class="pg-st-dot"></span><span class="pg-st-copy"><b class="pg-st-main">' + esc(m.main) + '</b><span class="pg-st-sub">' + esc(m.sub) + '</span></span>';
     if (statusEl._html !== html) { statusEl._html = html; statusEl.innerHTML = html; }
-    statusEl.className = 'pg-status' + (cls ? ' ' + cls : '');
-    statusEl.title = '探针概览 · 点击打开探针列表';
+    statusEl.className = 'pg-status pg-status-' + m.state;
+    statusEl.classList.toggle('bad', m.state === 'bad' || m.state === 'error');
+    statusEl.classList.toggle('warn', m.state === 'warn' || m.state === 'stale');
+    statusEl.classList.toggle('loading', m.state === 'loading' || m.state === 'unknown');
+    statusEl.dataset.health = m.state;
+    statusEl.title = m.title;
+    statusEl.setAttribute('aria-label', m.title);
+    statusEl.setAttribute('aria-live', 'polite');
   }
 
   function placeStatusPill() {
     if (!statusEl) return;
     const br = document.getElementById('brand');
-    if (!br) return;
-    const r = br.getBoundingClientRect();
-    if (r.width > 0) {
-      statusEl.style.left = Math.round(r.left) + 'px';
-      statusEl.style.top = Math.round(r.bottom + 10) + 'px';
+    const panel = document.getElementById('panel');
+    const phone = window.innerWidth <= 700;
+    let left = 14, top = 14;
+    const r = br ? br.getBoundingClientRect() : null;
+    if (r && r.width > 0) { left = Math.round(r.left); top = Math.round(r.bottom + 10); }
+    else if (S.flat) { left = 14; top = 14; }
+    let moved = false;
+    if (!S.flat && !phone && panel && !panel.hidden) {
+      const pr = panel.getBoundingClientRect();
+      if (pr.width > 0 && pr.right + 14 + 320 > window.innerWidth * 0.5) {
+        left = Math.round(pr.right + 14);
+        top = Math.round(Math.max(pr.top + 10, Math.min(top, window.innerHeight - 160)));
+        moved = true;
+      }
+    }
+    if (S.flat) {
+      // flat brand is absolutely placed inside #pg-root; keep the status under it
+      left = 14;
+      top = Math.round((r && r.height > 0 ? r.bottom : 64) + 10);
+    }
+    statusEl.style.left = left + 'px';
+    statusEl.style.top = top + 'px';
+    statusEl.classList.toggle('beside-panel', moved);
+    if (barEl) {
+      if (phone) {
+        const sr = statusEl.getBoundingClientRect();
+        barEl.style.setProperty('--pg-bar-top', Math.round(sr.bottom + 8) + 'px');
+      } else {
+        barEl.style.removeProperty('--pg-bar-top');
+      }
     }
   }
 
-  function updateNavBadge() {
+  function updateNavBadge(h) {
     const btn = document.querySelector('nav #history');
     if (!btn) return;
     let b = btn.querySelector('.pg-nav-badge');
     if (!b) { b = document.createElement('span'); b.className = 'pg-nav-badge'; b.hidden = true; btn.appendChild(b); }
-    let n = 0, bad = false;
-    if (S.loaded) {
-      for (const x of S.nodes) {
-        if (!x.online) { n++; bad = true; }
-        const e = expiryInfo(x);
-        if (e && e.days <= 30) { n++; if (e.days <= 7) bad = true; }
-      }
-    }
+    const hh = h || fleetHealth();
+    const n = S.loaded ? hh.attention : 0;
     b.hidden = n <= 0;
     b.textContent = n > 99 ? '99+' : String(n);
-    b.classList.toggle('bad', bad);
-    b.classList.toggle('warn', !bad);
+    b.classList.toggle('bad', hh.counts.bad > 0);
+    b.classList.toggle('warn', hh.counts.bad === 0 && n > 0);
+    const t = n > 0
+      ? '预警 · ' + n + ' 台需关注' + (hh.counts.bad ? '（' + hh.counts.bad + ' 台异常）' : '') + ' · 当前异常/到期/24h 历史'
+      : '预警 · 当前无异常/到期/历史记录';
+    btn.title = t; btn.setAttribute('aria-label', '预警');
   }
 
-  function tickerItems() {
+  function tickerBody(k, r) {
+    if (r.key === 'loss') return k.name + ' ' + String(r.text).replace(/^丢包 /, '') + ' · 近 1 小时';
+    if (r.key === 'latency') return k.name + ' ' + String(r.text).replace(/^延迟 /, '') + ' · 最新';
+    return k.name + ' ' + r.text;
+  }
+
+  function tickerItems(h) {
+    h = h || fleetHealth();
     const items = [];
     const seen = new Set();
     function add(key, it) { if (seen.has(key)) return; seen.add(key); items.push(it); }
     if (S.loaded || S.nodes.length) {
-      for (const ev of S.transitions.slice(0, 2)) {
-        if (!(ev.t >= Date.now() - 48 * 3600 * 1000)) continue;
-        const nm = ev.name || ('节点 #' + ev.id);
-        const when = fmtDayClock(ev.t / 1000);
-        if (ev.kind === 'down') add('tr' + ev.t + ev.id, { lvl: 'bad', head: '掉线', text: nm + ' 离线 · ' + when, act: { node: ev.id } });
-        else add('tr' + ev.t + ev.id, { lvl: 'ok', head: '恢复', text: nm + ' 恢复上线' + (ev.dur != null ? ' · 离线 ' + fmtMins(ev.dur / 60) : '') + ' · ' + when, act: { node: ev.id } });
-      }
-      for (const n of S.nodes) {
-        if (!n.online) add('off' + n.id, { lvl: 'bad', head: '离线', text: n.name + ' 当前离线' + (n.last_seen_ago != null ? ' · 上次上报 ' + fmtAgo(n.last_seen_ago) + '前' : ''), act: { node: n.id } });
-        const e = expiryInfo(n);
-        if (e && e.days <= 30) {
-          const expTxt = e.days < 0 ? '已过期 ' + (-e.days) + ' 天' : (e.days === 0 ? '今天到期' : '还有 ' + e.days + ' 天到期');
-          add('exp' + n.id, { lvl: e.days <= 7 ? 'bad' : 'warn', head: '到期', text: n.name + ' ' + expTxt, act: { panel: 'alerts' } });
-        }
-        const m = n.metrics || {};
-        let used = isNum(n.month_used) ? n.month_used : (isNum(m.month_used) ? m.month_used : null);
-        if (used == null && isNum(n.month_rx) && isNum(n.month_tx)) used = n.month_rx + n.month_tx;
-        const limit = isNum(n.traffic_limit) && n.traffic_limit > 0 ? n.traffic_limit : 0;
-        if (used != null && limit) {
-          const pct = used / limit * 100;
-          if (pct >= 80) add('flow' + n.id, { lvl: pct >= 95 ? 'bad' : 'warn', head: '流量', text: n.name + ' 本月流量 ' + Math.round(pct) + '%（' + fmtBytes(used, n.traffic_base || 1024) + ' / ' + fmtBytes(limit, n.traffic_base || 1024) + '）', act: { node: n.id } });
-        }
-      }
-      for (const n of S.nodes) {
-        if (!n.online) continue;
-        const net = nodeNet(n.id);
-        let lossSum = 0, lossN = 0;
-        for (const cell of (net.cells || [])) if (cell.lossVal != null) { lossSum += cell.lossVal; lossN++; }
-        const loss = lossN ? lossSum / lossN : null;
-        if (loss != null && loss >= 5) add('loss' + n.id, { lvl: 'bad', head: '丢包', text: n.name + ' 丢包 ' + fmtLossPct(loss), act: { node: n.id } });
-        else if (net.avg != null && net.avg >= 200) add('lat' + n.id, { lvl: 'warn', head: '延迟', text: n.name + ' 平均延迟 ' + Math.round(net.avg) + ' ms', act: { node: n.id } });
+      const rows = h.nodes.filter(function (k) { return k.reasons.length > 0; })
+        .sort(function (a, b) {
+          return (STATE_RANK[b.state] - STATE_RANK[a.state]) || (a.primary && b.primary ? reasonCmp(a.primary, b.primary) : 0) || ((Number(a.id) || 0) - (Number(b.id) || 0));
+        });
+      for (const k of rows) {
+        const r = k.primary;
+        if (!r) continue;
+        const act = r.key === 'expiry' ? { panel: 'alerts' } : { node: k.id };
+        add('n' + k.id, {
+          lvl: r.sev === 'bad' ? 'bad' : 'warn',
+          head: REASON_LABEL[r.key] || '异常',
+          text: tickerBody(k, r),
+          act: act,
+          node: k.id,
+        });
       }
     }
-    const total = S.nodes.length;
-    const fn = fleetNet();
+    const total = h.total;
+    let sum = null;
     if (!S.loaded && S.error) {
-      items.push({ lvl: 'bad', head: '读取失败', text: '读取节点失败 · ' + S.error, act: { list: true } });
-    } else if (total) {
-      const on = S.nodes.filter(function (x) { return x.online; }).length;
-      const off = total - on;
-      items.push({
-        lvl: off ? (off === total ? 'bad' : 'warn') : 'ok',
-        head: off ? '概览' : '正常',
-        text: on + '/' + total + ' 在线' + (fn.avg != null ? ' · 平均延迟 ' + Math.round(fn.avg) + ' ms' : '') + ' · ' + (S.wsOpen ? '实时推送' : '轮询'),
-        act: { list: true },
-      });
+      sum = { lvl: 'bad', head: '读取失败', text: '读取节点失败 · ' + S.error, act: { panel: 'alerts' } };
+    } else if (!S.loaded) {
+      sum = { lvl: 'none', head: '探针检测中', text: '正在读取节点与线路…', act: { list: true } };
+    } else if (h.fresh.stale) {
+      sum = { lvl: 'warn', head: '数据延迟', text: '数据已过期 ' + Math.round((h.fresh.ageMs || 0) / 1000) + ' 秒 · 最后更新 ' + fmtClockSec(h.fresh.updatedAt), act: { panel: 'alerts' } };
+    } else if (h.attention > 0) {
+      const bits = [];
+      if (h.badCities > 0) bits.push(h.badCities + ' 城异常');
+      else if (h.warnCities > 0) bits.push(h.warnCities + ' 城注意');
+      if (h.worstLoss) bits.push('丢包最高 ' + fmtLossPct(h.worstLoss.value));
+      if (h.worstLatency) bits.push('延迟最高 ' + Math.round(h.worstLatency.value) + ' ms');
+      sum = { lvl: h.counts.bad > 0 ? 'bad' : 'warn', head: '异常概览', text: h.attention + ' 台需关注' + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · ' + h.online + '/' + h.total + ' 在线', act: { panel: 'alerts' } };
+    } else if (h.pending > 0) {
+      sum = { lvl: 'none', head: '线路检测中', text: h.online + '/' + h.total + ' 在线 · 线路 ' + Math.max(0, total - h.pending - h.pingErrors) + '/' + total + ' 就绪', act: { list: true } };
+    } else if (h.pingErrors > 0 || h.counts.unknown > 0) {
+      sum = { lvl: 'warn', head: '数据不足', text: h.online + '/' + h.total + ' 在线 · ' + (h.pingErrors || h.counts.unknown) + ' 台线路读取失败', act: { list: true } };
     } else {
-      items.push({ lvl: 'none', head: '探针事件', text: '等待探针数据…', act: { list: true } });
+      sum = { lvl: 'ok', head: '全部正常', text: h.online + '/' + h.total + ' 在线' + (h.worstLatency ? ' · 最差延迟 ' + Math.round(h.worstLatency.value) + ' ms' : '') + ' · ' + fmtAgeSec((h.fresh.ageMs || 0) / 1000) + ' · ' + (h.fresh.wsOpen ? '实时推送' : '轮询'), act: { list: true } };
     }
-    return items.slice(0, 8);
+    // While the data is stale, stop cycling old per-node readings and pin the
+    // stale summary so the ticker itself says 数据延迟 (never 实时推送/正常).
+    if (S.loaded && h.fresh.stale && sum) return [sum];
+    const out = items.slice(0, 7);
+    if (sum) out.push(sum);
+    return out;
   }
 
   function renderTickerItem() {
@@ -1794,45 +2686,144 @@
     const items = TICKER.items;
     if (!items.length) return;
     if (TICKER.idx >= items.length) TICKER.idx = 0;
-    const it = items[TICKER.idx];
+    const it = TICKER.items[TICKER.idx];
     TICKER.cur = it;
+    if (!it) return;
     newsEl.className = 'pg-news lv-' + (it.lvl || 'none');
+    newsEl.dataset.health = it.lvl === 'bad' ? 'bad' : it.lvl === 'warn' ? 'warn' : it.lvl === 'ok' ? 'ok' : 'loading';
+    newsEl.dataset.act = it.act ? (it.act.node != null ? 'node' : it.act.panel ? 'panel' : 'list') : '';
     const h = newsEl.querySelector('.pg-news-head');
     const t = newsEl.querySelector('.pg-news-text');
     if (h) h.textContent = it.head || '探针事件';
     if (t) t.textContent = it.text || '';
+    newsEl.title = (it.head || '探针事件') + '：' + (it.text || '');
+    newsEl.setAttribute('aria-label', (it.head || '探针事件') + '：' + (it.text || ''));
   }
 
-  function updateTicker() {
-    const items = tickerItems();
+  function updateTicker(h) {
+    const items = tickerItems(h);
     const key = items.map(function (x) { return x.head + '|' + x.text; }).join(';;');
-    if (key === TICKER.key) return;
+    if (key === TICKER.key) {
+      if (S.reduceMotion && TICKER.idx !== 0 && TICKER.items.length) { TICKER.idx = 0; renderTickerItem(); }
+      return;
+    }
     TICKER.key = key;
     TICKER.items = items;
-    if (TICKER.idx >= items.length) TICKER.idx = 0;
+    if (S.reduceMotion) TICKER.idx = 0;
+    else if (TICKER.idx >= items.length) TICKER.idx = 0;
     renderTickerItem();
+  }
+
+  function renderRail(h) {
+    if (!railEl || !railAllEl) return;
+    const hh = h || fleetHealth();
+    if (!S.loaded && !S.nodes.length) {
+      const sig = 'empty|' + (S.error || 'loading');
+      if (sig !== S.railSig) {
+        S.railSig = sig;
+        railEl.innerHTML = '<span class="pg-rail-empty">' + (S.error ? '节点读取失败' : '正在读取机群…') + '</span>';
+      }
+      railAllEl.hidden = true;
+      return;
+    }
+    const groups = hh.clusters.slice().sort(function (a, b) {
+      return (STATE_RANK[b.state] - STATE_RANK[a.state]) || ((b.badN + b.warnN) - (a.badN + a.warnN)) || (b.nodes.length - a.nodes.length) || String(a.label).localeCompare(String(b.label));
+    });
+    const placed = new Set();
+    let html = '';
+    // Disambiguate duplicate short names across cities: V.PS → V.PS·SanJose / V.PS·Tokyo.
+    const shortSeen = {};
+    for (const k of hh.nodes) { const s = nodeShortName(k.node); shortSeen[s] = (shortSeen[s] || 0) + 1; }
+    function chip(k, cityPref) {
+      placed.add(String(k.id));
+      let short = nodeShortName(k.node);
+      if (shortSeen[short] > 1) {
+        const reg = regionOf(k.node);
+        const city = cityPref && cityPref !== '未定位' ? cityPref : (reg ? cityShort(reg) : '');
+        if (city) short = short + '·' + city.replace(/\s+/g, '');
+      }
+      const r = k.primary;
+      const showReason = (k.state === 'bad' || k.state === 'warn') && r;
+      const reason = showReason ? shortReason(k) : (k.state === 'unknown' ? '检测中' : '');
+      const text = short + (reason ? ' · ' + reason : '');
+      const title = k.name + ' · ' + stateWord(k.state) + (k.reasons.length ? ' · ' + k.reasons.map(function (x) { return x.text; }).join(' · ') : '') + ' · 点击定位并打开观测';
+      return '<button type="button" class="pg-chip lv-' + k.state + '" data-node="' + esc(k.id) + '" data-health="' + k.state + '" title="' + esc(title) + '" aria-label="' + esc(title) + '">' +
+        '<i></i><span>' + esc(text) + '</span></button>';
+    }
+    for (const g of groups) {
+      const cityPref = cityShort({ label: g.label });
+      const nodes = g.nodes.map(function (n) { return hh.byId[String(n.id)] || nodeHealth(n); })
+        .sort(function (a, b) { return (STATE_RANK[b.state] - STATE_RANK[a.state]) || ((b.primary && b.primary.value || 0) - (a.primary && a.primary.value || 0)) || ((Number(a.id) || 0) - (Number(b.id) || 0)); });
+      for (const k of nodes) html += chip(k, cityPref);
+    }
+    for (const k of hh.nodes) {
+      if (placed.has(String(k.id))) continue;
+      html += chip(k, '未定位');
+    }
+    const sig = html;
+    if (sig !== S.railSig) {
+      S.railSig = sig;
+      railEl.innerHTML = html;
+    }
+    railAllEl.hidden = false;
+    railAllEl.textContent = '全部 ' + hh.total + ' 台 ▸';
+    railAllEl.setAttribute('aria-label', '打开探针列表，全部 ' + hh.total + ' 台');
+  }
+
+  function focusNode(id) {
+    closeEvoPop();
+    if (S.flat) { openNodeDetail(id); return; }
+    S.touched = true;
+    selectNode(id, { panel: true });
+  }
+
+  function openAlertsOrList() {
+    const h = S.healthSnap || fleetHealth();
+    if (h.attention > 0 || (S.panel === 'alerts')) {
+      if (S.panel === 'alerts') closePanel();
+      else openPanel('alerts');
+    } else {
+      openList();
+    }
+  }
+
+  function refreshHealthUI() {
+    if (!railEl) return;
+    const h = fleetHealth();
+    S.healthSnap = h;
+    updateStatusPill(h);
+    if (window.innerWidth <= 700) placeStatusPill();
+    updateNavBadge(h);
+    updateTicker(h);
+    renderRail(h);
+    if (S.flat) renderFlatBoard(h);
+    if (S.listOpen) {
+      if (S.listView === 'detail') refreshDetailLive();
+      else renderList(false);
+    }
+    if (S.panel === 'alerts') {
+      const sig = h.attention + '|' + h.counts.bad + '|' + h.counts.warn + '|' + h.pending + '|' + h.pingErrors + '|' + (h.fresh.stale ? 1 : 0) + '|' + S.ops.status + '|' + S.ops.at + '|' + S.ops.failed + '|' + S.transitions.length;
+      if (sig !== S.alertSig) { S.alertSig = sig; renderPanel(false); }
+    } else if (S.panel === 'node') refreshNodeLive();
+    else if (S.panel === 'city') refreshCityLive();
+    if (PG && !S.flat) updateEdges();
+    applyTitle(h);
+    placeStatusPill();
+    maybeFitHealth();
+    updateEvoLabels();
   }
 
   function onNodesChanged() {
     trackTransitions();
     syncClusters();
-    if (S.loaded) fitInitialView();
-    if (S.listOpen && S.listView === 'detail') refreshDetailLive();
-    else renderList(false);
-    if (S.panel === 'alerts') renderPanel(false);
-    else if (S.panel === 'node') refreshNodeLive();
-    else if (S.panel === 'city') {
-      const c = S.clusters.get(S.cityKey);
-      if (c) {
-        const t = document.getElementById('title');
-        if (t) t.textContent = c.label + ' · ' + c.nodes.length + ' 台';
-        refreshCityLive();
-      } else renderPanel(false);
+    if (S.loaded && S.nodes.length && !S.pingBusy) loadPings(false);
+    if (S.ops.status === 'idle') {
+      clearTimeout(onNodesChanged._opsT);
+      onNodesChanged._opsT = setTimeout(function () {
+        if (S.ops.status === 'idle' && S.loaded) loadOps(false);
+      }, 1600);
     }
-    updateStatusPill();
-    updateNavBadge();
-    updateTicker();
-    applyTitle();
+    refreshHealthUI();
   }
 
   const BACK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>';
@@ -1885,11 +2876,12 @@
   function fmtLossPct(v) {
     if (v == null || !isFinite(v)) return '—';
     if (v <= 0) return '0%';
+    if (v < 0.1) return '<0.1%';
     if (v >= 10) return Math.round(v) + '%';
     return (Math.round(v * 10) / 10) + '%';
   }
 
-  function lossCls(v) { return v == null ? 'none' : (v >= 5 ? 'bad' : (v > 0 ? 'warn' : '')); }
+  function lossCls(v) { return v == null ? 'none' : (v >= HEALTH.loss.bad ? 'bad' : (v > HEALTH.loss.warn ? 'warn' : '')); }
 
   /** niwatori netCells 口径：按运营商归组，最多三格（电信→联通→移动，其余补位）；
    *  组内取各任务的最新有效延迟与窗口丢包率求均值；每格带逐任务明细的 title。 */
@@ -1984,13 +2976,14 @@
   function listCardHtml(n) {
     const m = n.metrics || {};
     const live = !!n.online && !!n.metrics;
+    const nh = nodeHealth(n);
     const memTotal = Number(n.mem_total || m.mem_total) || 0;
     const diskTotal = Number(n.disk_total || m.disk_total) || 0;
     const memP = memTotal ? Math.min(100, (Number(m.mem_used) || 0) / memTotal * 100) : 0;
     const diskP = diskTotal ? Math.min(100, (Number(m.disk_used) || 0) / diskTotal * 100) : 0;
     const cpuP = Math.max(0, Math.min(100, Number(m.cpu) || 0));
     const on = !!n.online;
-    const state = on ? '在线' : (n.last_seen_ago != null ? '离线 ' + fmtAgo(n.last_seen_ago) : '离线');
+    const state = on ? '在线' : (n.last_seen_ago != null ? '离线 ' + fmtAgo(n.last_seen_ago) + '前' : '离线');
     const osName = osShort(n.os);
     const sys = [osName === '未知系统' ? '' : osName, n.virt ? String(n.virt).toUpperCase() : '', n.cpu_cores ? (Number(n.cpu_cores) || 0) + ' 核' : '']
       .filter(Boolean).join(' · ') || '—';
@@ -1998,9 +2991,16 @@
     const bytes = (v) => (live && v != null && isFinite(v) ? fmtBytes(v) : '—');
     const up = live && m.uptime != null && isFinite(m.uptime) ? fmtUptime(m.uptime) : null;
     const note = n.public_remark ? String(n.public_remark) : '';
-    return '<button type="button" class="pg-pcard' + (on ? '' : ' off') + '" data-pgcard="' + esc(n.id) + '" title="点开 ' + esc(n.name) + ' 的详情' + (on && up ? ' · 已运行 ' + esc(up) : '') + '">' +
-      '<span class="pg-phead">' + flagHtml(n.country) + '<b class="pg-pname">' + esc(n.name) + '</b>' +
-      '<span class="pg-pon">' + esc(state) + '</span></span>' +
+    const reason = shortReason(nh);
+    const badge = (nh.state === 'bad' || nh.state === 'warn')
+      ? '<span class="pg-pbadge lv-' + nh.state + '">' + (nh.state === 'bad' ? '▲ 异常' : '△ 注意') + (reason ? ' · ' + esc(reason) : '') + '</span>'
+      : '';
+    const ponTxt = on && nh.state === 'unknown' ? '检测中' : state;
+    const titleTxt = '点开 ' + n.name + ' 的详情 · ' + stateWord(nh.state) + (nh.reasons.length ? ' · ' + nh.reasons.map(function (r) { return r.text; }).join(' · ') : '') + (on && up ? ' · 已运行 ' + up : '');
+    const staleAttrs = freshness().stale ? ' data-stale="1"' : '';
+    return '<button type="button" class="pg-pcard' + (on ? '' : ' off') + (nh.state === 'bad' ? ' hlth-bad' : nh.state === 'warn' ? ' hlth-warn' : '') + '" data-pgcard="' + esc(n.id) + '" data-health="' + nh.state + '"' + staleAttrs + ' title="' + esc(titleTxt) + '">' +
+      '<span class="pg-phead">' + flagHtml(n.country) + '<b class="pg-pname">' + esc(n.name) + '</b>' + badge +
+      '<span class="pg-pon">' + esc(ponTxt) + '</span></span>' +
       '<span class="pg-psub">' + esc(sys) + '</span>' +
       cardBar('CPU', cpuP, live) + cardBar('内存', memP, live) + cardBar('磁盘', diskP, live) + cardFlow(n, live) +
       '<span class="pg-pnetbox">' +
@@ -2013,10 +3013,24 @@
   }
 
   function listNodesSorted() {
+    const h = fleetHealth();
     return S.nodes.slice().sort(function (a, b) {
-      const ra = (a.online && a.metrics) ? 0 : 1;
-      const rb = (b.online && b.metrics) ? 0 : 1;
-      return ra - rb || (Number(a.sort) || 0) - (Number(b.sort) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0);
+      const ha = h.byId[String(a.id)] || nodeHealth(a);
+      const hb = h.byId[String(b.id)] || nodeHealth(b);
+      return (STATE_RANK[hb.state] - STATE_RANK[ha.state])
+        || ((hb.primary && hb.primary.value || 0) - (ha.primary && ha.primary.value || 0))
+        || ((b.online && b.metrics ? 1 : 0) - (a.online && a.metrics ? 1 : 0))
+        || (Number(a.sort) || 0) - (Number(b.sort) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0);
+    });
+  }
+
+  function listFilteredNodes() {
+    const all = listNodesSorted();
+    if (S.listFilter !== 'issues') return all;
+    const h = fleetHealth();
+    return all.filter(function (n) {
+      const k = h.byId[String(n.id)];
+      return k && (k.state === 'bad' || k.state === 'warn');
     });
   }
 
@@ -2026,42 +3040,76 @@
       '<b class="pg-dash-title">' + titleHtml + '</b>' +
       '<span class="pg-dash-sum" data-pglist-meta>' + esc(sum || '') + '</span>' +
       (extra || '') +
-      '<button type="button" class="pg-dash-x" data-list-close title="关闭（Tab / Esc）" aria-label="关闭">✕</button>' +
+      '<button type="button" class="pg-dash-x" data-list-close title="关闭（L / Esc）" aria-label="关闭">✕</button>' +
       '</div>';
   }
 
   function listSumText(nodes) {
+    const h = fleetHealth();
+    const states = nodes.map(function (n) { return h.byId[String(n.id)] || nodeHealth(n); });
     const total = nodes.length;
     const on = nodes.filter(function (n) { return n.online; }).length;
-    let sum = '共 ' + total + ' 台 · 在线 ' + on;
-    const avgs = [];
-    for (const n of nodes) { const net = nodeNet(n.id); if (net.avg != null) avgs.push(net.avg); }
-    if (avgs.length) sum += ' · 平均延迟 ' + Math.round(avgs.reduce(function (a, b) { return a + b; }, 0) / avgs.length) + ' ms';
+    const bad = states.filter(function (k) { return k.state === 'bad'; });
+    const warn = states.filter(function (k) { return k.state === 'warn'; });
+    const badCities = new Set();
+    const warnCities = new Set();
+    for (const k of bad) { const reg = regionOf(k.node); if (reg) badCities.add(regionKeyOf(reg)); }
+    for (const k of warn) { const reg = regionOf(k.node); if (reg) warnCities.add(regionKeyOf(reg)); }
+    let sum = (S.listFilter === 'issues' ? '只看异常 · ' : '共 ') + total + ' 台 · ' + on + ' 在线';
+    if (bad.length || warn.length) {
+      if (badCities.size) sum += ' · ' + badCities.size + ' 城异常';
+      if (warnCities.size) sum += ' · ' + warnCities.size + ' 城注意';
+      if (bad.length) sum += ' · ' + bad.length + ' 台异常';
+      if (warn.length) sum += ' · ' + warn.length + ' 台注意';
+    } else if (h.pending > 0) {
+      sum += ' · 检测中';
+    } else if (h.pingErrors > 0 || states.some(function (k) { return k.state === 'unknown'; })) {
+      sum += ' · 线路数据不足';
+    } else {
+      sum += ' · 全部正常';
+    }
+    if (S.listFilter === 'issues') sum += ' / 共 ' + S.nodes.length + ' 台';
+    sum += ' · 最后更新 ' + fmtClockSec(h.fresh.updatedAt) + '（' + fmtAgeSec((h.fresh.ageMs || 0) / 1000) + '）';
+    if (h.fresh.stale) sum = '数据已过期 · ' + sum;
     return sum;
   }
 
+  function listFilterBar() {
+    const h = fleetHealth();
+    return '<div class="pg-list-filter" role="group" aria-label="筛选节点">' +
+      '<button type="button" class="pg-filter' + (S.listFilter === 'all' ? ' on' : '') + '" data-pg-filter="all" aria-pressed="' + (S.listFilter === 'all') + '">全部 ' + S.nodes.length + '</button>' +
+      '<button type="button" class="pg-filter' + (S.listFilter === 'issues' ? ' on' : '') + '" data-pg-filter="issues" aria-pressed="' + (S.listFilter === 'issues') + '">只看异常 ' + h.attention + '</button>' +
+      (S.listFilter === 'issues' ? '<button type="button" class="pg-filter pg-filter-goto" data-pg-filter="all">显示全部</button>' : '') +
+      '</div>';
+  }
+
   function listBodyHtml(nodes) {
+    const bar = listFilterBar();
     if (!nodes.length) {
-      const msg = S.error ? S.error : (S.loaded ? '监控后端里还没有节点' : '正在读取节点…');
-      return '<div class="pg-dash-empty">' + esc(msg) + '</div>';
+      const msg = S.listFilter === 'issues'
+        ? '当前没有异常或注意节点。'
+        : (S.error ? S.error : (S.loaded ? '监控后端里还没有节点' : '正在读取节点…'));
+      return bar + '<div class="pg-dash-empty">' + esc(msg) + '</div>';
     }
-    return nodes.map(listCardHtml).join('');
+    return bar + nodes.map(listCardHtml).join('');
   }
 
   function listLayerHtml() {
-    const nodes = listNodesSorted();
+    const nodes = listFilteredNodes();
     return '<div class="pg-dash" role="dialog" aria-modal="true" aria-label="探针列表">' +
       overlayHead('list', LIST_ICON + ' 探针列表', listSumText(nodes)) +
       '<div class="pg-dash-body" data-pglist-body>' + listBodyHtml(nodes) + '</div>' +
-      '<p class="pg-dash-note">点任意一张卡片看这台机器的详情 · 数据实时刷新<span class="pg-note-kb"> · Tab 开关本面板</span></p>' +
+      '<p class="pg-dash-note">点任意一张卡片看这台机器的详情 · 按需实时刷新<span class="pg-note-kb"> · L / Esc 开关本面板</span></p>' +
       '<p class="pg-dash-credit">Theme: Pelagia · for Monitor.</p>' +
       '</div>';
   }
 
   function listSig() {
-    return S.nodes.map(function (n) {
+    const h = fleetHealth();
+    return (S.listFilter || 'all') + '|' + (S.updatedAt ? Math.round(S.updatedAt / 2000) : 0) + '|' + S.nodes.map(function (n) {
       const m = n.metrics || {};
       const live = !!n.online && !!n.metrics;
+      const nh = h.byId[String(n.id)] || nodeHealth(n);
       const memT = Number(n.mem_total || m.mem_total) || 0;
       const dkT = Number(n.disk_total || m.disk_total) || 0;
       const memP = memT ? Math.round(Math.min(100, (Number(m.mem_used) || 0) / memT * 100)) : -1;
@@ -2076,7 +3124,7 @@
       return [n.id, n.online ? 1 : 0, n.metrics ? 1 : 0, n.name, n.country, n.os, n.virt, n.cpu_cores,
         n.public_remark, n.expires_in, live ? Math.round(Number(m.cpu) || 0) : -1, memP, dkP,
         rate(m.net_rx), rate(m.net_tx), bytes(n.day_rx), bytes(n.day_tx), load, tcp,
-        live && m.procs != null ? m.procs : -1, seen, latSig].join(',');
+        live && m.procs != null ? m.procs : -1, seen, latSig, nh.state, nh.text].join(',');
     }).join('|');
   }
 
@@ -2085,7 +3133,7 @@
     const sig = listSig();
     if (!force && sig === S.listSig) return;
     S.listSig = sig;
-    const nodes = listNodesSorted();
+    const nodes = listFilteredNodes();
     let body = listEl.querySelector('[data-pglist-body]');
     let meta = listEl.querySelector('[data-pglist-meta]');
     if (rebuildShell || !body || !meta) {
@@ -2191,7 +3239,7 @@
       for (const p of d.metrics) sumMin += (p.minutes != null && isFinite(p.minutes) ? Number(p.minutes) : stepMin);
       const pct = Math.max(0, Math.min(100, sumMin / (hrs * 60) * 100));
       const txt = pct >= 99.95 ? '100%' : (pct >= 99 ? pct.toFixed(2) : pct.toFixed(1)) + '%';
-      out.push({ k: '可用率', v: txt, cls: pct < 98 ? 'bad' : (pct < 99.9 ? 'warn' : 'ok') });
+      out.push({ k: '探针在线率', v: txt, cls: pct < 98 ? 'bad' : (pct < 99.9 ? 'warn' : 'ok'), title: '探针上报桶的覆盖率（sum(minutes) / 窗口分钟），不是网络可用率；网络质量看丢包与延迟' });
     }
     const pg = S.detail.ping;
     if (pg && pg.status === 'ready' && pg.data && Array.isArray(pg.data.ping) && pg.data.ping.length) {
@@ -2203,19 +3251,27 @@
       }
       if (cnt) {
         const avg = sum / cnt;
-        out.push({ k: '延迟均值', v: Math.round(avg) + ' ms', cls: avg >= 250 ? 'bad' : (avg >= 150 ? 'warn' : 'ok') });
-        out.push({ k: '延迟峰值', v: Math.round(mx) + ' ms', cls: mx >= 400 ? 'bad' : (mx >= 200 ? 'warn' : 'ok') });
+        out.push({ k: '延迟均值', v: Math.round(avg) + ' ms', cls: avg >= HEALTH.latency.bad ? 'bad' : (avg >= HEALTH.latency.warn ? 'warn' : 'ok'), title: '所选窗口内各线路有效延迟的均值（与星标 180/250 ms 阈值一致）' });
+        out.push({ k: '延迟峰值', v: Math.round(mx) + ' ms', cls: mx >= HEALTH.peak.bad ? 'bad' : (mx >= HEALTH.peak.warn ? 'warn' : 'ok'), title: '所选窗口内单次最高延迟' });
       }
-      const lossPct = arr.length ? lost / arr.length * 100 : null;
+      // Loss must come from the same `loss` map the line chips use. Counting
+      // latency==null rows only catches whole missing buckets and made a 24h
+      // node show "丢包 0%" next to nine red 7–19% chips.
+      const lm = (pg.data.loss && typeof pg.data.loss === 'object') ? pg.data.loss : {};
+      const vals = Object.keys(lm).map(function (k) { return Number(lm[k]); }).filter(function (v) { return isFinite(v); });
+      let lossPct = vals.length ? vals.reduce(function (a, b) { return a + b; }, 0) / vals.length : null;
+      if (lossPct == null) lossPct = arr.length ? lost / arr.length * 100 : null;
       if (lossPct != null) {
         const lc = lossCls(lossPct);
-        out.push({ k: '丢包', v: fmtLossPct(lossPct), cls: lc === 'bad' ? 'bad' : (lc === 'warn' ? 'warn' : 'ok') });
+        const worst = vals.length ? Math.max.apply(null, vals) : null;
+        out.push({ k: '丢包', v: fmtLossPct(lossPct), cls: lc === 'bad' ? 'bad' : (lc === 'warn' ? 'warn' : 'ok'), title: '与下方线路 chips 同源：所选窗口各 ping 任务 loss 的均值' + (worst != null ? '（最差线路 ' + fmtLossPct(worst) + '）' : '') });
       }
     }
     if (!out.length) return '';
-    return '<div class="pg-summary">' + out.map(function (x) {
-      return '<span class="pg-sm ' + x.cls + '"><em>' + esc(x.k) + '</em><b>' + esc(x.v) + '</b></span>';
-    }).join('') + '</div>';
+    const rr = detailRange();
+    return '<div class="pg-sum-wrap"><span class="pg-sum-win">探测概览 · 最近 ' + esc(rr.label) + '</span><div class="pg-summary">' + out.map(function (x) {
+      return '<span class="pg-sm ' + x.cls + '"' + (x.title ? ' title="' + esc(x.title) + '"' : '') + '><em>' + esc(x.k) + '</em><b>' + esc(x.v) + '</b></span>';
+    }).join('') + '</div></div>';
   }
 
   function detailLayerHtml() {
@@ -2726,6 +3782,8 @@
     const node = nodeById(id);
     if (!node) return;
     if (!listEl) return;
+    closeEvoPop();
+    if (S.panel) closePanel({ keepSelection: true });
     if (!S.listOpen) {
       S.listOpen = true;
       setListVisible(true);
@@ -2773,8 +3831,16 @@
     if (!force && S.pingAt && now - S.pingAt < 60000) return;
     S.pingBusy = true;
     S.pingAt = now;
+    S.pingStartedAt = now;
     const reqId = ++S.pingReq;
     const queue = S.nodes.map(function (n) { return String(n.id); });
+    refreshHealthUI();
+    const afterOne = function (id) {
+      if (reqId !== S.pingReq) return;
+      const c = clusterOfNode(id);
+      if (c && !S.flat) { try { paintCluster(c); } catch (e) { /* ignore */ } }
+      refreshHealthUI();
+    };
     const worker = async function () {
       for (;;) {
         const id = queue.shift();
@@ -2791,6 +3857,7 @@
             S.pingByNode[id] = { status: 'error', at: 0, data: null, error: (e && e.message) || '读取失败' };
           }
         }
+        afterOne(id);
       }
     };
     const workers = [];
@@ -2798,10 +3865,9 @@
     for (let i = 0; i < wn; i++) workers.push(worker());
     try { await Promise.all(workers); } catch (e) { /* ignore */ }
     if (reqId === S.pingReq) {
-      for (const c of S.clusters.values()) { try { paintCluster(c); } catch (e) { /* ignore */ } }
-      updateStatusPill();
-      updateTicker();
-      if (S.listOpen && S.listView === 'list') renderList(false);
+      for (const c of S.clusters.values()) { try { if (!S.flat) paintCluster(c); } catch (e) { /* ignore */ } }
+      S.pingBusy = false;
+      refreshHealthUI();
     }
     S.pingBusy = false;
   }
@@ -2833,8 +3899,12 @@
 
   function openList() {
     if (!listEl) return;
+    closeEvoPop();
+    if (S.panel) closePanel();
+    if (S.evoOpen) closeEvoPop();
     S.listOpen = true;
     S.listView = 'list';
+    S.listFilter = 'all';
     S.latHi = null;
     S.detail.nodeId = null; S.detail.data = null; S.detail.status = 'idle'; S.detail.reqId++;
     S.detail.ping = null; S.detail.pingReq++;
@@ -2875,7 +3945,7 @@
     const hi = document.querySelector('nav #history');
     if (hi) {
       const sp = hi.querySelector('span'); if (sp) sp.textContent = '预警';
-      hi.title = '到期预警与异常记录 · 4'; hi.setAttribute('aria-label', '到期预警与异常记录');
+      hi.title = '预警 · 当前异常 / 到期 / 24h 历史 · 4'; hi.setAttribute('aria-label', '预警');
     }
     const ac = document.querySelector('nav #act');
     if (ac) {
@@ -2889,16 +3959,6 @@
       const old = sv.querySelector('svg'); if (old) old.outerHTML = IC.info;
     }
     if (document.querySelector('nav #history')) updateNavBadge();
-    const hs = document.getElementById('hint');
-    if (hs) {
-      const spans = hs.querySelectorAll('span');
-      if (spans.length >= 3) spans[spans.length - 1].textContent = '点击星标';
-      if (!hs.querySelector('[data-pghint-tab]')) {
-        const em = document.createElement('em'); em.textContent = '·';
-        const sp = document.createElement('span'); sp.textContent = 'Tab 探针列表'; sp.setAttribute('data-pghint-tab', '1');
-        hs.appendChild(em); hs.appendChild(sp);
-      }
-    }
     // any pre-rendered "自然寻踪" strings in the top help tooltip text
     const helpBtn = document.getElementById('help');
     if (helpBtn) { helpBtn.title = '观测手册 · ?'; helpBtn.setAttribute('aria-label', '观测手册'); }
@@ -2943,23 +4003,53 @@
   function wireEvents() {
     const hud = document.getElementById('hud');
     const sheet = document.getElementById('sheet');
-    const canvas = PG.renderer.domElement;
+    const canvas = PG ? PG.renderer.domElement : null;
 
-    // nav / help interception (capture: runs before the app's own #hud click handler)
-    hud.addEventListener('click', (e) => {
-      const btn = e.target.closest('button');
+    // hud click (capture: runs before the app's own #hud handler)
+    if (hud) hud.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('button') : null;
       if (!btn) return;
       if (btn.id === 'pg-status') {
         e.stopPropagation(); e.stopImmediatePropagation();
-        openList();
+        if (S.panel === 'alerts') closePanel(); else openAlertsOrList();
         return;
       }
       if (btn.id === 'pg-news') {
         e.stopPropagation(); e.stopImmediatePropagation();
         const it = TICKER.cur;
-        if (it && it.act && it.act.node != null) selectNode(it.act.node);
-        else if (it && it.act && it.act.panel) openPanel(it.act.panel);
+        if (it && it.act && it.act.node != null) focusNode(it.act.node);
+        else if (it && it.act && it.act.panel) { if (S.panel === it.act.panel) closePanel(); else openPanel(it.act.panel); }
         else openList();
+        return;
+      }
+      if (btn.id === 'pg-rail-all') { e.stopPropagation(); e.stopImmediatePropagation(); openList(); return; }
+      if (btn.classList.contains('pg-chip') && btn.dataset.node != null) {
+        e.stopPropagation(); e.stopImmediatePropagation();
+        focusNode(btn.dataset.node);
+        return;
+      }
+      if (btn.id === 'pg-evo') { e.stopPropagation(); e.stopImmediatePropagation(); toggleEvoPop(); return; }
+      if (btn.dataset.pgEvo != null) {
+        e.stopPropagation(); e.stopImmediatePropagation();
+        const act = btn.dataset.pgEvo;
+        if (act === 'pause') setEvoPaused(!isEvoPaused());
+        else if (act === 'speed') setEvoSpeed(Number(btn.dataset.v) || 1);
+        else if (act === 'eco') { closeEvoPop(); const eco = document.querySelector('nav #act'); if (eco && eco.click) eco.click(); }
+        else if (act === 'close') closeEvoPop();
+        return;
+      }
+      if (btn.dataset.pgFlatNode != null) {
+        e.stopPropagation(); e.stopImmediatePropagation();
+        if (S.panel) closePanel({ keepSelection: true });
+        openNodeDetail(btn.dataset.pgFlatNode);
+        return;
+      }
+      if (btn.dataset.pgFlatAct != null) {
+        e.stopPropagation(); e.stopImmediatePropagation();
+        const act = btn.dataset.pgFlatAct;
+        if (act === 'alerts') openPanel('alerts');
+        else if (act === 'about') openPanel('about');
+        else if (act === 'list') openList();
         return;
       }
       if (btn.closest('nav')) {
@@ -2980,6 +4070,7 @@
       }
       if (btn.id === 'home') { clearSelection(); return; }
       if (btn.id === 'close') {
+        if (S.flat) { e.stopPropagation(); e.stopImmediatePropagation(); closePanel(); return; }
         const wasPanel = S.panel;
         S.panel = '';
         if (wasPanel === 'node') clearSelection();
@@ -2987,84 +4078,93 @@
     }, true);
 
     // panel content actions
-    sheet.addEventListener('click', (e) => {
-      const btn = e.target.closest('button');
-      if (!btn) return;
-      const ds = btn.dataset;
-      if (ds.node != null) { e.stopPropagation(); selectNode(ds.node); return; }
-      if (ds.pgAct) {
-        e.stopPropagation();
-        const act = ds.pgAct;
-        if (act === 'retry') { S.error = ''; refreshNodes(); renderPanel(false); }
-        else if (act === 'ops-refresh') loadOps(true);
-        else if (act === 'dive' && ds.id != null) diveToSelected(ds.id);
-        else if (act === 'detail' && ds.id != null) openNodeDetail(ds.id);
-        return;
-      }
-    });
-    // while one of OUR panels is showing, keep the app's #hud handler away from its buttons;
-    // for the app's own panels (layers / act) clicks must bubble so its delegated handler runs.
-    sheet.addEventListener('click', (e) => { if (S.panel) e.stopPropagation(); }, false);
+    if (sheet) {
+      sheet.addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        const ds = btn.dataset;
+        if (ds.node != null) { e.stopPropagation(); selectNode(ds.node); return; }
+        if (ds.pgAct) {
+          e.stopPropagation();
+          const act = ds.pgAct;
+          if (act === 'retry') { S.error = ''; refreshNodes(); renderPanel(false); }
+          else if (act === 'ops-refresh') loadOps(true);
+          else if (act === 'dive' && ds.id != null) diveToSelected(ds.id);
+          else if (act === 'detail' && ds.id != null) openNodeDetail(ds.id);
+          return;
+        }
+      });
+      // while one of OUR panels is showing, keep the app's #hud handler away from its buttons;
+      // for the app's own panels (layers / act) clicks must bubble so its delegated handler runs.
+      sheet.addEventListener('click', (e) => { if (S.panel) e.stopPropagation(); }, false);
+    }
 
-    // labels & tooltip: click to select / open a city
-    labelsEl.addEventListener('click', (e) => {
-      const row = e.target.closest('.pg-tip-row');
-      if (row) { e.stopPropagation(); selectNode(row.dataset.node); return; }
-      const b = e.target.closest('.pg-label');
-      if (!b) return;
-      e.stopPropagation();
-      if (b.dataset.cluster != null) openCluster(b.dataset.cluster);
-      else if (b.dataset.node != null) selectNode(b.dataset.node);
-    });
-    labelsEl.addEventListener('pointerover', (e) => {
-      const b = e.target.closest('.pg-label');
-      if (!b) return;
-      if (b.dataset.cluster != null) { S.hover = b.dataset.cluster; S.hoverNode = null; return; }
-      if (b.dataset.node != null) {
-        const m = S.members.get(String(b.dataset.node));
-        if (m) { S.hover = m.cluster; S.hoverNode = m.id; }
-        else { const c = clusterOfNode(b.dataset.node); if (c) { S.hover = c.key; S.hoverNode = null; } }
-      }
-    });
-    labelsEl.addEventListener('pointerout', (e) => {
-      const to = e.relatedTarget;
-      if (!to || !(to.closest && to.closest('.pg-label,.pg-tip'))) { S.hover = null; S.hoverNode = null; }
-    });
+    // labels & tooltip: click to select / open a city (planet mode only)
+    if (labelsEl) {
+      labelsEl.addEventListener('click', (e) => {
+        const row = e.target.closest('.pg-tip-row');
+        if (row) { e.stopPropagation(); selectNode(row.dataset.node); return; }
+        const b = e.target.closest('.pg-label');
+        if (!b) return;
+        e.stopPropagation();
+        if (b.dataset.node != null) selectNode(b.dataset.node);
+        else if (b.dataset.cluster != null) openCluster(b.dataset.cluster);
+      });
+      labelsEl.addEventListener('pointerover', (e) => {
+        const b = e.target.closest('.pg-label');
+        if (!b) return;
+        if (b.dataset.cluster != null) { S.hover = b.dataset.cluster; S.hoverNode = null; return; }
+        if (b.dataset.node != null) {
+          const m = S.members.get(String(b.dataset.node));
+          if (m) { S.hover = m.cluster; S.hoverNode = m.id; }
+          else { const c = clusterOfNode(b.dataset.node); if (c) { S.hover = c.key; S.hoverNode = null; } }
+        }
+      });
+      labelsEl.addEventListener('pointerout', (e) => {
+        const to = e.relatedTarget;
+        if (!to || !(to.closest && to.closest('.pg-label,.pg-tip'))) { S.hover = null; S.hoverNode = null; }
+      });
+    }
 
     // the onboarding view-fit only runs before the visitor touches anything
     window.addEventListener('pointerdown', () => { S.touched = true; }, true);
     window.addEventListener('wheel', () => { S.touched = true; }, { capture: true, passive: true });
-    window.addEventListener('keydown', () => { S.touched = true; }, true);
-
-    // pointer tracking (hover)
-    window.addEventListener('pointermove', (e) => {
-      S.mouse = {
-        x: e.clientX, y: e.clientY,
-        target: e.target === canvas ? 'canvas' : 'other',
-        overLabel: !!(e.target.closest && e.target.closest('.pg-label')),
-        overTip: !!(e.target.closest && e.target.closest('.pg-tip')),
-      };
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab' || e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
+      S.touched = true;
     }, true);
-    window.addEventListener('pointerleave', () => { S.mouse = null; });
 
-    // star / city clicks on the canvas — capture phase so the app's own select() doesn't fire
-    window.addEventListener('pointerdown', (e) => {
-      if (e.target !== canvas || e.button !== 0) return;
-      const hit = findHit(e.clientX, e.clientY, 20);
-      if (hit) {
-        S.press = { hit: hit, x: e.clientX, y: e.clientY, t: performance.now() };
+    if (PG && canvas) {
+      // pointer tracking (hover)
+      window.addEventListener('pointermove', (e) => {
+        S.mouse = {
+          x: e.clientX, y: e.clientY,
+          target: e.target === canvas ? 'canvas' : 'other',
+          overLabel: !!(e.target.closest && e.target.closest('.pg-label')),
+          overTip: !!(e.target.closest && e.target.closest('.pg-tip')),
+        };
+      }, true);
+      window.addEventListener('pointerleave', () => { S.mouse = null; });
+
+      // star / city clicks on the canvas — capture phase so the app's own select() doesn't fire
+      window.addEventListener('pointerdown', (e) => {
+        if (e.target !== canvas || e.button !== 0) return;
+        const hit = findHit(e.clientX, e.clientY, 20);
+        if (hit) {
+          S.press = { hit: hit, x: e.clientX, y: e.clientY, t: performance.now() };
+          e.stopPropagation();
+        }
+      }, true);
+      window.addEventListener('pointerup', (e) => {
+        if (!S.press) return;
+        const p = S.press; S.press = null;
+        const moved = Math.hypot(e.clientX - p.x, e.clientY - p.y);
         e.stopPropagation();
-      }
-    }, true);
-    window.addEventListener('pointerup', (e) => {
-      if (!S.press) return;
-      const p = S.press; S.press = null;
-      const moved = Math.hypot(e.clientX - p.x, e.clientY - p.y);
-      e.stopPropagation();
-      if (moved >= 8 || performance.now() - p.t >= 700) return;
-      if (p.hit.type === 'node') selectNode(p.hit.id);
-      else openCluster(p.hit.key);
-    }, true);
+        if (moved >= 8 || performance.now() - p.t >= 700) return;
+        if (p.hit.type === 'node') selectNode(p.hit.id);
+        else openCluster(p.hit.key);
+      }, true);
+    }
 
     // keyboard: our shortcuts run in capture so the app's handlers don't double-fire
     window.addEventListener('keydown', (e) => {
@@ -3072,28 +4172,36 @@
       const t = e.target;
       const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       if (e.key === 'Escape') {
+        if (S.evoOpen && !S.listOpen && !S.panel) { e.stopPropagation(); e.preventDefault(); closeEvoPop(); return; }
         if (S.listOpen) { e.stopPropagation(); e.preventDefault(); if (S.listView === 'detail') backToList(); else closeList(); return; }
         if (S.panel) { e.stopPropagation(); e.preventDefault(); closePanel(); }
         return;
       }
       if (typing) return;
-      if (e.key === 'Tab' && !e.shiftKey) {
-        e.stopPropagation(); e.preventDefault(); toggleList(); return;
+      const k = e.key.toLowerCase();
+      if (k === 'l') {
+        e.stopPropagation(); e.preventDefault();
+        if (S.evoOpen) closeEvoPop();
+        toggleList();
+        return;
       }
       if (S.listOpen) {
         // modal open: don't let our nav shortcuts or the app's planet shortcuts fire behind it
         if (e.key !== ' ' && e.key !== 'Enter') e.stopPropagation();
         return;
       }
-      const k = e.key.toLowerCase();
+      if (e.key === '?') { e.stopPropagation(); e.preventDefault(); togglePanel('help'); return; }
       if (k === 'r') clearSelection();
       else if (k === '1') { e.stopPropagation(); e.preventDefault(); openNodeEntry(); }
       else if (k === '4') { e.stopPropagation(); e.preventDefault(); togglePanel('alerts'); }
       else if (k === '5') { e.stopPropagation(); e.preventDefault(); togglePanel('about'); }
-      else if (e.key === '?') { e.stopPropagation(); e.preventDefault(); togglePanel('help'); }
+      else if (k === '2' || k === '3') {
+        if (S.flat) { e.stopPropagation(); e.preventDefault(); }
+        // normal mode: the app handles layers / ecology panels itself
+      }
     }, true);
 
-    // probe-list dashboard: card -> detail view, back, ×, 关于, range chips
+    // probe-list dashboard: card -> detail view, back, ×, filters, tabs, range chips
     if (listEl) {
       listEl.addEventListener('click', (e) => {
         if (e.target === listEl) { closeList(); return; }
@@ -3101,6 +4209,13 @@
         if (x) { e.stopPropagation(); closeList(); return; }
         const bk = e.target.closest('[data-list-back]');
         if (bk) { e.stopPropagation(); backToList(); return; }
+        const ft = e.target.closest('[data-pg-filter]');
+        if (ft) {
+          e.stopPropagation();
+          const f = ft.dataset.pgFilter === 'issues' ? 'issues' : 'all';
+          if (f !== S.listFilter) { S.listFilter = f; S.listSig = ''; renderList(true, true); }
+          return;
+        }
         const lc = e.target.closest('[data-detail-locate]');
         if (lc) { e.stopPropagation(); locateInPlanet(lc.dataset.detailLocate); return; }
         const tb = e.target.closest('[data-detail-tab]');
@@ -3152,6 +4267,14 @@
       closeList();
     }, true);
 
+    // close the evolution popover on any outside click
+    window.addEventListener('pointerdown', (e) => {
+      if (!S.evoOpen) return;
+      const t = e.target;
+      if (t && t.closest && t.closest('#pg-evo, #pg-evo-pop')) return;
+      closeEvoPop();
+    }, true);
+
     // sync when the panel gets closed from the outside (close button / app state changes)
     let pgResizeT = 0;
     window.addEventListener('resize', () => {
@@ -3172,100 +4295,276 @@
     });
   }
 
-  /* ---------------- boot ---------------- */
-  function boot() {
-    PG = window.__pg;
-    if (!PG) { setTimeout(boot, 60); return; }
-    patchPlaceNames(PG);
-    T3 = PG.THREE;
-    initShared();
+  /* ---------------- evolution clock (display-only, split from probe time) ---------------- */
+  function evoAttached() { return !!(PG && PG.f && !S.flat); }
+  function isEvoPaused() { return !!(evoAttached() && PG.f.paused); }
+  function currentEvoSpeed() { return evoAttached() && PG.f.speed ? Number(PG.f.speed) : 1; }
+  function setEvoPaused(p) {
+    if (!evoAttached()) return;
+    try { PG.f.paused = !!p; } catch (e) { /* ignore */ }
+    updateEvoLabels();
+    if (S.evoOpen) renderEvoPop();
+  }
+  function setEvoSpeed(v) {
+    if (!evoAttached()) return;
+    try { PG.f.speed = Number(v) || 1; PG.f.paused = false; } catch (e) { /* ignore */ }
+    updateEvoLabels();
+    if (S.evoOpen) renderEvoPop();
+  }
+  function evoClockText() {
+    const y = document.getElementById('year');
+    const sea = document.getElementById('season');
+    const a = y ? String(y.textContent || '').trim() : '';
+    const b = sea ? String(sea.textContent || '').trim() : '';
+    return [a, b].filter(Boolean).join(' · ') || '第 1 年 · 春分';
+  }
+  function renderEvoPop() {
+    if (!evoPopEl || S.flat) return;
+    const speed = currentEvoSpeed();
+    const paused = isEvoPaused();
+    const html = '<div class="pg-evo-head"><b>演化时钟</b><span>仅画面 · 不参与探针</span></div>' +
+      '<div class="pg-evo-now">' + esc(evoClockText()) + '</div>' +
+      '<div class="pg-evo-row">' +
+      '<button type="button" class="pg-evo-btn pg-evo-pause" data-pg-evo="pause">' + (paused ? '继续演化' : '暂停演化') + '</button>' +
+      [1, 5, 20, 60].map(function (v) {
+        return '<button type="button" class="pg-evo-btn' + (speed === v && !paused ? ' on' : '') + '" data-pg-evo="speed" data-v="' + v + '">' + v + '×</button>';
+      }).join('') + '</div>' +
+      '<p class="pg-evo-note">演化只改变星球生态与画面；停顿时探针数据仍实时刷新，镜头自动环绕也不再被暂停带走。</p>' +
+      '<button type="button" class="pg-evo-link" data-pg-evo="eco">打开生态面板 ▸</button>';
+    if (evoPopEl._html !== html) { evoPopEl._html = html; evoPopEl.innerHTML = html; }
+  }
+  function openEvoPop() {
+    if (!evoPopEl || S.flat) return;
+    if (S.listOpen) closeList();
+    if (S.panel) closePanel();
+    S.evoOpen = true;
+    renderEvoPop();
+    evoPopEl.hidden = false;
+    if (evoEl) evoEl.classList.add('open');
+    updateEvoLabels();
+  }
+  function closeEvoPop(keepFlag) {
+    if (evoPopEl) { evoPopEl.hidden = true; evoPopEl._html = ''; }
+    if (evoEl) evoEl.classList.remove('open');
+    if (!keepFlag) S.evoOpen = false;
+  }
+  function toggleEvoPop() {
+    if (S.flat) return;
+    if (S.evoOpen) closeEvoPop();
+    else openEvoPop();
+  }
+  function updateEvoLabels() {
+    if (!evoEl) return;
+    if (S.flat) { evoEl.style.display = 'none'; if (evoPopEl) evoPopEl.hidden = true; return; }
+    const speed = currentEvoSpeed();
+    const paused = isEvoPaused();
+    const tx = evoEl.querySelector('.pg-evo-tx');
+    const label = paused ? '演化 暂停' : '演化 ' + speed + '×';
+    if (tx && tx.textContent !== label) tx.textContent = label;
+    evoEl.setAttribute('aria-expanded', S.evoOpen ? 'true' : 'false');
+    evoEl.setAttribute('aria-label', '演化时钟（仅画面）：' + label + '，点击展开暂停与倍速');
+    if (S.evoOpen) {
+      const sig = (paused ? 'p' : 'r') + ':' + speed + ':' + evoClockText();
+      if (S.evoPopSig !== sig) { S.evoPopSig = sig; renderEvoPop(); }
+    } else {
+      S.evoPopSig = '';
+    }
+  }
 
-    labelsEl = document.createElement('div');
-    labelsEl.id = 'pg-labels';
-    document.body.appendChild(labelsEl);
+  /* ---------------- flat (no WebGL) board ---------------- */
+  function flatSummaryText(h) {
+    const bits = [];
+    if (!S.loaded) return S.error ? '读取节点失败：' + S.error : '正在读取机群…';
+    if (h.fresh.stale) bits.push('数据已过期 ' + Math.round((h.fresh.ageMs || 0) / 1000) + ' 秒');
+    else if (h.counts.bad > 0 || h.counts.warn > 0) {
+      if (h.badCities > 0) bits.push(h.badCities + ' 城异常');
+      else if (h.warnCities > 0) bits.push(h.warnCities + ' 城注意');
+      if (h.counts.bad > 0) bits.push(h.counts.bad + ' 台异常');
+      if (h.counts.warn > 0) bits.push(h.counts.warn + ' 台注意');
+    } else if (h.pending > 0) bits.push('检测中');
+    else if (h.pingErrors > 0 || h.counts.unknown > 0) bits.push('网络数据不足');
+    else bits.push('全部正常');
+    bits.push(h.online + '/' + h.total + ' 在线');
+    bits.push('最后更新 ' + (S.loaded ? fmtClockSec(h.fresh.updatedAt) : '—') + '（' + fmtAgeSec((h.fresh.ageMs || 0) / 1000) + '）');
+    if (S.loaded) bits.push(h.fresh.wsOpen ? '实时推送' : '轮询');
+    return bits.join(' · ');
+  }
+  function flatBoardHtml(h) {
+    const site = (S.me && S.me.site_name) || '';
+    const nodes = listNodesSorted();
+    const cards = nodes.map(function (n) {
+      const k = h.byId[String(n.id)] || nodeHealth(n);
+      const reg = regionOf(n);
+      const place = reg ? reg.label : '位置未知';
+      const m = n.metrics || {};
+      const lat = k.online && k.pingState === 'ready' && k.net.avg != null ? Math.round(k.net.avg) + ' ms' : (k.online ? '检测中' : '—');
+      const loss = k.online && k.pingState === 'ready' && k.loss.avg != null ? fmtLossPct(k.loss.avg) : '—';
+      const reason = k.reasons.length ? k.reasons.map(function (r) { return r.text; }).join(' · ') : (k.state === 'unknown' ? '线路检测中' : '正常');
+      const expiry = expiryInfo(n);
+      return '<button type="button" class="pg-fcard lv-' + k.state + '" data-pg-flat-node="' + esc(n.id) + '" data-health="' + k.state + '">' +
+        '<span class="pg-fcard-top"><b>' + esc(n.name) + '</b><span class="pg-fstate">' + healthIcon(k.state) + ' ' + stateWord(k.state) + '</span></span>' +
+        '<span class="pg-fcard-sub">' + esc(place) + ' · ' + (n.online ? '在线' : '离线') + (n.public_remark ? ' · ' + esc(n.public_remark) : '') + '</span>' +
+        '<span class="pg-fcard-reason">' + esc(reason) + '</span>' +
+        '<span class="pg-fcard-meta"><span>延迟 <b>' + esc(lat) + '</b></span><span>丢包 <b>' + esc(loss) + '</b></span>' +
+        (m.cpu != null ? '<span>CPU <b>' + Number(m.cpu).toFixed(0) + '%</b></span>' : '') +
+        (expiry ? '<span>到期 <b>' + esc(expiry.text) + '</b></span>' : '') + '</span>' +
+        '</button>';
+    }).join('');
+    return '<div class="pg-flat-inner">' +
+      '<div class="pg-flat-head"><div><h2>机群状态</h2>' +
+      '<p>当前设备不支持 WebGL 2，星球在此收起；探针数据、在线状态与告警照常工作——点任意一台看详情。</p></div>' +
+      '<div class="pg-flat-acts"><button type="button" data-pg-flat-act="alerts">预警 ' + h.attention + '</button>' +
+      '<button type="button" data-pg-flat-act="list">探针列表</button>' +
+      '<button type="button" data-pg-flat-act="about">关于</button></div></div>' +
+      '<p class="pg-flat-note" data-pg-flat-summary>' + esc(flatSummaryText(h)) + '</p>' +
+      '<div class="pg-flat-grid">' + cards + '</div></div>';
+  }
+  function renderFlatBoard(h) {
+    if (!flatEl || !S.flat) return;
+    const hh = h || fleetHealth();
+    const site = (S.me && S.me.site_name) || '';
+    const sig = hh.state + '|' + (hh.fresh.stale ? 1 : 0) + '|' + hh.attention + '|' + hh.pending + '|' + hh.pingErrors + '|' + Math.round((hh.fresh.ageMs || 0) / 5000) + '|' + site + '|' +
+      S.nodes.map(function (n) {
+        const k = hh.byId[String(n.id)] || nodeHealth(n);
+        const m = n.metrics || {};
+        return [n.id, n.online ? 1 : 0, k.state, k.text, k.online && k.pingState === 'ready' && k.net.avg != null ? Math.round(k.net.avg) : '', k.loss.avg == null ? '' : k.loss.avg.toFixed(1),
+          n.public_remark || '', m.cpu == null ? '' : Math.round(Number(m.cpu)), n.expires_in == null ? '' : n.expires_in, n.country || ''].join(',');
+      }).join('|');
+    if (sig === S.flatSig) return;
+    S.flatSig = sig;
+    flatEl.innerHTML = flatBoardHtml(hh);
+  }
 
-    linesSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    linesSvg.id = 'pg-lines';
-    linesSvg.setAttribute('aria-hidden', 'true');
-    labelsEl.appendChild(linesSvg);
+  /* ---------------- UI construction ---------------- */
+  function initUI(flat) {
+    const hudEl0 = document.getElementById('hud');
+    hudElRef = hudEl0 || document.body;
+    rootEl = document.createElement('div');
+    rootEl.id = 'pg-root';
+    rootEl.className = 'pg-root' + (flat ? ' pg-root-flat' : '');
 
-    tipEl = document.createElement('div');
-    tipEl.id = 'pg-tip';
-    tipEl.className = 'pg-tip hidden';
-    labelsEl.appendChild(tipEl);
+    statusEl = document.createElement('button');
+    statusEl.type = 'button';
+    statusEl.id = 'pg-status';
+    statusEl.className = 'pg-status pg-status-loading';
+    statusEl.innerHTML = '<span class="pg-st-dot"></span><span class="pg-st-copy"><b class="pg-st-main">正在读取探针…</b></span>';
+    rootEl.appendChild(statusEl);
 
-    shared.canHover = !(window.matchMedia && window.matchMedia('(hover: none)').matches);
+    barEl = document.createElement('div');
+    barEl.id = 'pg-bar';
+    barEl.className = 'pg-bar';
+    newsEl = document.createElement('button');
+    newsEl.type = 'button';
+    newsEl.id = 'pg-news';
+    newsEl.className = 'pg-news lv-none';
+    newsEl.setAttribute('aria-live', 'polite');
+    newsEl.innerHTML = '<span class="signal"></span><span class="pg-news-head">探针事件</span><span class="pg-news-text"></span>';
+    railEl = document.createElement('div');
+    railEl.id = 'pg-rail';
+    railEl.className = 'pg-rail';
+    railEl.setAttribute('role', 'group');
+    railEl.setAttribute('aria-label', '全部机器');
+    railAllEl = document.createElement('button');
+    railAllEl.type = 'button';
+    railAllEl.id = 'pg-rail-all';
+    railAllEl.className = 'pg-rail-all';
+    railAllEl.hidden = true;
+    barEl.appendChild(newsEl);
+    barEl.appendChild(railEl);
+    barEl.appendChild(railAllEl);
+    rootEl.appendChild(barEl);
 
-    listEl = document.createElement('div');
-    listEl.id = 'pg-list';
-    listEl.className = 'pg-list-closed';
-    document.body.appendChild(listEl);
-    setListVisible(false);
+    edgeEl = document.createElement('div');
+    edgeEl.id = 'pg-edge';
+    edgeEl.className = 'pg-edge-layer';
+    rootEl.appendChild(edgeEl);
 
-    probeGroup = new T3.Group();
-    probeGroup.name = 'probe-beacons';
-    PG.group.add(probeGroup);
+    evoEl = document.createElement('button');
+    evoEl.type = 'button';
+    evoEl.id = 'pg-evo';
+    evoEl.className = 'pg-evo';
+    evoEl.innerHTML = '<span class="pg-evo-ic">◐</span><span class="pg-evo-tx">演化 1×</span>';
+    evoEl.title = '演化时钟（仅画面） · 不参与探针';
+    evoPopEl = document.createElement('div');
+    evoPopEl.id = 'pg-evo-pop';
+    evoPopEl.className = 'pg-evo-pop';
+    evoPopEl.hidden = true;
+    rootEl.appendChild(evoEl);
+    rootEl.appendChild(evoPopEl);
 
-    const hudEl = document.getElementById('hud');
-    if (hudEl) {
-      newsEl = document.createElement('button');
-      newsEl.type = 'button';
-      newsEl.id = 'pg-news';
-      newsEl.className = 'pg-news lv-none';
-      newsEl.innerHTML = '<span class="signal"></span><span class="pg-news-head">探针事件</span><span class="pg-news-text"></span>';
-      hudEl.appendChild(newsEl);
-      statusEl = document.createElement('button');
-      statusEl.type = 'button';
-      statusEl.id = 'pg-status';
-      statusEl.className = 'pg-status';
-      hudEl.appendChild(statusEl);
+    if (flat) {
+      flatEl = document.createElement('div');
+      flatEl.id = 'pg-flat';
+      flatEl.className = 'pg-flat';
+      rootEl.appendChild(flatEl);
+
+      const brand = document.createElement('div');
+      brand.id = 'brand';
+      brand.className = 'pg-brand pg-brand-flat';
+      brand.innerHTML = '<span class="pg-brandmark" aria-hidden="true">✦</span><div><h1>洄星</h1><small>PELAGIA</small></div><span id="pg-site" class="pg-site" hidden></span>';
+      rootEl.appendChild(brand);
+
+      const top = document.createElement('div');
+      top.id = 'top';
+      top.className = 'pg-flat-top';
+      top.innerHTML = '<button type="button" id="help" class="icon" title="观测手册 · ?" aria-label="观测手册">' + IC.info + '</button>';
+      rootEl.appendChild(top);
+
+      const nav = document.createElement('nav');
+      nav.className = 'glass pg-flat-nav';
+      nav.setAttribute('aria-label', '探针导航');
+      nav.innerHTML = '<button type="button" id="explore" title="节点"><span>节点</span></button>' +
+        '<button type="button" id="history" title="预警"><span>预警</span></button>' +
+        '<button type="button" id="save" title="关于"><span>关于</span></button>';
+      rootEl.appendChild(nav);
+
+      const panel = document.createElement('aside');
+      panel.id = 'panel';
+      panel.className = 'glass pg-flat-panel';
+      panel.hidden = true;
+      panel.innerHTML = '<header><div><small id="sub"></small><h2 id="title"></h2></div>' +
+        '<button type="button" id="close" class="pg-flat-close" title="关闭面板 · Esc" aria-label="关闭">✕</button></header>' +
+        '<section id="sheet"></section>';
+      rootEl.appendChild(panel);
+    } else {
+      const brand = document.getElementById('brand');
+      if (brand && !document.getElementById('pg-site')) {
+        const sp = document.createElement('span');
+        sp.id = 'pg-site';
+        sp.className = 'pg-site';
+        sp.hidden = true;
+        brand.appendChild(sp);
+      }
     }
 
-    loadTransitions();
-    decorateChrome();
-    wireEvents();
-    updateStatusPill();
-    updateNavBadge();
-    updateTicker();
-    placeStatusPill();
+    const host = hudEl0 || document.body;
+    host.appendChild(rootEl);
+    if (!flat) rootEl.classList.add('pg-root-planet');
+  }
 
-    // restore cached site name early
-    try {
-      const cached = localStorage.getItem(SITE_KEY);
-      if (cached) document.title = cached;
-    } catch (e) { /* ignore */ }
+  function applyReduceMotion() {
+    const on = !!(reduceMq && reduceMq.matches);
+    S.reduceMotion = on;
+    document.body.classList.toggle('pg-reduce', on);
+    if (on) {
+      if (PG && PG.f) { try { PG.f.paused = true; } catch (e) { /* ignore */ } }
+      if (PG && PG.view) { try { PG.view.auto = false; } catch (e) { /* ignore */ } }
+      TICKER.idx = 0;
+      if (TICKER.items.length) renderTickerItem();
+    }
+    updateEvoLabels();
+  }
+  function initReducedMotion() {
+    reduceMq = (typeof window.matchMedia === 'function') ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    applyReduceMotion();
+    if (reduceMq) {
+      if (reduceMq.addEventListener) reduceMq.addEventListener('change', applyReduceMotion);
+      else if (reduceMq.addListener) reduceMq.addListener(applyReduceMotion);
+    }
+  }
 
-    startLive();
-    setTimeout(placeStatusPill, 350);
-    setInterval(function () {
-      if (TICKER.items.length > 1) {
-        TICKER.idx = (TICKER.idx + 1) % TICKER.items.length;
-        renderTickerItem();
-      }
-    }, 6000);
-
-    const loop = () => {
-      requestAnimationFrame(loop);
-      try { updateOverlay(); } catch (e) { /* never let the overlay take the planet down */ }
-    };
-    requestAnimationFrame(loop);
-
-    // keep the app's own panel closings in sync
-    setInterval(() => {
-      const panel = document.getElementById('panel');
-      if (S.panel && panel && panel.hidden) {
-        const wasPanel = S.panel;
-        S.panel = '';
-        document.querySelectorAll('nav button').forEach((b) => b.classList.remove('active'));
-        if (wasPanel === 'node') clearSelection();
-      }
-      if (S.loaded && S.nodes.length && !S.pingBusy && (!S.pingAt || Date.now() - S.pingAt > (S.listOpen ? 60000 : 120000))) {
-        loadPings(false);
-      }
-    }, 400);
-
-    // test / QA hook
-    window.__pgProbe = {
+  function exposeProbeApi() {
+    const probe = {
       S: S,
       selectNode: selectNode,
       openCluster: openCluster,
@@ -3293,7 +4592,218 @@
       updateStatusPill: updateStatusPill,
       updateNavBadge: updateNavBadge,
       clusterHealth: clusterHealth,
+      nodeHealth: nodeHealth,
+      health: function (now) { return fleetHealth(now); },
+      openAlerts: function () { closeEvoPop(); openPanel('alerts'); },
+      openRailNode: focusNode,
+      setFilter: function (f) {
+        S.listFilter = f === 'issues' ? 'issues' : 'all';
+        S.listSig = '';
+        if (S.listOpen && S.listView === 'list') renderList(true, true);
+      },
+      setEvo: function (o) {
+        o = o || {};
+        if (o.paused != null) setEvoPaused(!!o.paused);
+        if (o.speed != null) setEvoSpeed(Number(o.speed) || 1);
+        return { paused: isEvoPaused(), speed: currentEvoSpeed() };
+      },
+      evoState: function () { return { paused: isEvoPaused(), speed: currentEvoSpeed(), clock: evoClockText() }; },
+      renderRail: renderRail,
+      refreshHealthUI: refreshHealthUI,
+      updateEvoLabels: updateEvoLabels,
     };
+    try {
+      Object.defineProperty(probe, 'flat', { get: function () { return !!S.flat; }, enumerable: true });
+      Object.defineProperty(probe, 'reduceMotion', { get: function () { return !!S.reduceMotion; }, enumerable: true });
+    } catch (e) {
+      probe.flat = !!S.flat;
+      probe.reduceMotion = !!S.reduceMotion;
+    }
+    window.__pgProbe = probe;
+  }
+
+  /* ---------------- boot ---------------- */
+  function startPlanet() {
+    patchPlaceNames(PG);
+    T3 = PG.THREE;
+    initShared();
+    // Reduced motion: freeze the evolution clock and the auto orbit as soon as
+    // the 3D app exists (initReducedMotion() runs before window.__pg is ready).
+    if (S.reduceMotion) {
+      try { PG.f.paused = true; PG.view.auto = false; } catch (e) { /* ignore */ }
+    }
+    // expose the split clock on the app state too: `state.paused` / `state.speed`
+    // are aliases of the evolution flags (`PG.f`), so `state.paused` answers
+    // "is the evolution clock paused" for hooks and external checks.
+    try {
+      if (PG.state && !Object.prototype.hasOwnProperty.call(PG.state, 'paused')) {
+        Object.defineProperty(PG.state, 'paused', {
+          get: function () { return !!(PG.f && PG.f.paused); },
+          set: function (v) { try { if (PG.f) PG.f.paused = !!v; } catch (e) { /* ignore */ } },
+          enumerable: false, configurable: true,
+        });
+      }
+      if (PG.state && !Object.prototype.hasOwnProperty.call(PG.state, 'speed')) {
+        Object.defineProperty(PG.state, 'speed', {
+          get: function () { return PG.f ? PG.f.speed : 1; },
+          set: function (v) { try { if (PG.f) PG.f.speed = Number(v) || 1; } catch (e) { /* ignore */ } },
+          enumerable: false, configurable: true,
+        });
+      }
+    } catch (e) { /* ignore */ }
+
+    labelsEl = document.createElement('div');
+    labelsEl.id = 'pg-labels';
+    document.body.appendChild(labelsEl);
+
+    linesSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    linesSvg.id = 'pg-lines';
+    linesSvg.setAttribute('aria-hidden', 'true');
+    labelsEl.appendChild(linesSvg);
+
+    tipEl = document.createElement('div');
+    tipEl.id = 'pg-tip';
+    tipEl.className = 'pg-tip hidden';
+    labelsEl.appendChild(tipEl);
+
+    shared.canHover = !(window.matchMedia && window.matchMedia('(hover: none)').matches);
+
+    listEl = document.createElement('div');
+    listEl.id = 'pg-list';
+    listEl.className = 'pg-list-closed';
+    document.body.appendChild(listEl);
+    setListVisible(false);
+
+    probeGroup = new T3.Group();
+    probeGroup.name = 'probe-beacons';
+    PG.group.add(probeGroup);
+
+    initUI(false);
+    loadTransitions();
+    decorateChrome();
+    wireEvents();
+    updateStatusPill();
+    updateNavBadge();
+    updateTicker();
+    renderRail();
+    placeStatusPill();
+    applyTitle();
+    updateEvoLabels();
+
+    // restore cached site name early
+    try {
+      const cached = localStorage.getItem(SITE_KEY);
+      if (cached) document.title = cached;
+    } catch (e) { /* ignore */ }
+
+    startLive();
+    setTimeout(placeStatusPill, 350);
+    setTimeout(placeStatusPill, 900);
+    setInterval(function () {
+      if (S.reduceMotion) return;
+      if (TICKER.items.length > 1) {
+        TICKER.idx = (TICKER.idx + 1) % TICKER.items.length;
+        renderTickerItem();
+      }
+    }, 6000);
+    setInterval(function () { if (S.loaded) refreshHealthUI(); }, 1000);
+
+    const loop = () => {
+      requestAnimationFrame(loop);
+      try { updateOverlay(); } catch (e) { /* never let the overlay take the planet down */ }
+    };
+    requestAnimationFrame(loop);
+
+    // keep the app's own panel closings in sync
+    setInterval(() => {
+      const panel = document.getElementById('panel');
+      if (S.panel && panel && panel.hidden) {
+        const wasPanel = S.panel;
+        S.panel = '';
+        document.querySelectorAll('nav button').forEach((b) => b.classList.remove('active'));
+        if (wasPanel === 'node') clearSelection();
+      }
+      if (S.loaded && S.nodes.length && !S.pingBusy && (!S.pingAt || Date.now() - S.pingAt > (S.listOpen ? 60000 : 120000))) {
+        loadPings(false);
+      }
+    }, 400);
+
+    // immersive / photo mode (the app toggles #hud.away): hide probe labels & list too
+    try {
+      const hudNode = document.getElementById('hud');
+      if (hudNode && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(function () {
+          document.body.classList.toggle('pg-away', hudNode.classList.contains('away'));
+        }).observe(hudNode, { attributes: true, attributeFilter: ['class'] });
+      }
+    } catch (e) { /* ignore */ }
+
+    exposeProbeApi();
+  }
+
+  function enterFlat() {
+    if (S.flat) return;
+    S.flat = true;
+    S.flatReady = true;
+    document.body.classList.add('pg-flat');
+    const bootEl = document.getElementById('boot');
+    if (bootEl) { bootEl.classList.add('off'); bootEl.style.display = 'none'; }
+    const space = document.getElementById('space');
+    if (space) space.style.display = 'none';
+
+    // The probe list overlay lives outside #hud; the flat board opens it just
+    // like the 3D view does (list, cards, detail, 2D charts all work unmodified).
+    if (!listEl) {
+      listEl = document.createElement('div');
+      listEl.id = 'pg-list';
+      listEl.className = 'pg-list-closed';
+      document.body.appendChild(listEl);
+      setListVisible(false);
+    }
+
+    initUI(true);
+    loadTransitions();
+    decorateChrome();
+    wireEvents();
+    updateStatusPill();
+    updateNavBadge();
+    updateTicker();
+    renderRail();
+    placeStatusPill();
+    applyTitle();
+    updateEvoLabels();
+
+    try {
+      const cached = localStorage.getItem(SITE_KEY);
+      if (cached) document.title = cached;
+    } catch (e) { /* ignore */ }
+
+    startLive();
+    setTimeout(placeStatusPill, 350);
+    setTimeout(placeStatusPill, 900);
+    setInterval(function () {
+      if (S.reduceMotion) return;
+      if (TICKER.items.length > 1) {
+        TICKER.idx = (TICKER.idx + 1) % TICKER.items.length;
+        renderTickerItem();
+      }
+    }, 6000);
+    setInterval(function () { if (S.loaded) refreshHealthUI(); }, 1000);
+
+    exposeProbeApi();
+  }
+
+  function boot() {
+    initReducedMotion();
+    const started = Date.now();
+    (function wait() {
+      PG = window.__pg;
+      if (PG) { startPlanet(); return; }
+      const bootEl = document.getElementById('boot');
+      const failed = !!(bootEl && (bootEl.querySelector('p') || /WebGL/i.test(bootEl.textContent || '')));
+      if (failed || Date.now() - started > 2400) { enterFlat(); return; }
+      setTimeout(wait, 60);
+    })();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

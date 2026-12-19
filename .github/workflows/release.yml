@@ -15,6 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # 发布说明、compare 链接与（可选）git log 兜底都需要完整历史与历史 tag。
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -35,6 +37,47 @@ jobs:
               raise SystemExit(f"theme.json 的版本 {version} 与 tag {tag} 不一致")
           print(f"version {version}")
           PY
+      # 发布说明随版本入仓（release-notes/<tag>.md）；先解析再校验：缺稿直接失败，
+      # 不会把 --generate-notes 的一行 compare 链接顶上 Latest。
+      # 若改用下面的 git log 兜底（fallback=1），后续结构校验自动跳过。
+      - name: 解析发布说明
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes=""
+          for candidate in "release-notes/${TAG}.md" "RELEASE_NOTES-${TAG}.md"; do
+            if [[ -f "$candidate" ]]; then
+              notes="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$notes" ]]; then
+            # 默认：缺稿即失败——说明必须与 tag 一起入仓，不允许发布裸奔。
+            # 可选兜底（commander 模式）：把下面整段替换为 git log + compare 生成 release-notes.md，
+            # 再设 notes=release-notes.md；snippet 见 release-notes/README.md「缺稿兜底」。
+            #   prev="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+            #   { echo "## 变更"; echo
+            #     if [[ -n "$prev" ]]; then
+            #       git log --pretty='- %s（%h）' "${prev}..${TAG}"; echo
+            #       echo "**完整差异**：https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...${TAG}"
+            #     else
+            #       git log --pretty='- %s（%h）' -20 "${TAG}"
+            #     fi
+            #   } > release-notes.md
+            #   notes=release-notes.md
+            #   echo "fallback=1" >> "$GITHUB_OUTPUT"
+            echo "::error::缺少发布说明 release-notes/${TAG}.md：先写说明、提交并打 tag；本地先跑 python3 tools/verify_release_notes.py --tag ${TAG}"
+            exit 1
+          fi
+          echo "notes=${notes}" >> "$GITHUB_OUTPUT"
+          echo "使用发布说明：${notes}"
+      - name: 校验发布说明
+        if: ${{ steps.notes.outputs.fallback != '1' }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 tools/verify_release_notes.py --tag "$TAG"
       - name: 构建并打包
         run: |
           python3 src/build.py
@@ -48,13 +91,16 @@ jobs:
           echo "第一次 $first"
           echo "第二次 $second"
           test "$first" = "$second" || { echo "打包不可复现：两次 sha256 不同" >&2; exit 1; }
-      # 资产四个、成对：`theme.tar.gz`（hub 认的名字）+ 它的 .sha256，以及版本化副本 + 它的 .sha256。
+      # 资产只有两个：`theme.tar.gz`（hub 与官方主题列表唯一认的名字）+ 它的 .sha256。
+      # 不再上传版本化副本（需要时本地 `python3 tools/pack.py --versioned` 生成，不发布）。
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          NOTES: ${{ steps.notes.outputs.notes }}
         run: >
           gh release create "$TAG"
           release/theme.tar.gz release/theme.tar.gz.sha256
-          release/monitor-theme-*.tar.gz release/monitor-theme-*.tar.gz.sha256
-          --verify-tag --title "$TAG" --generate-notes
+          --verify-tag
+          --title "pelagia ${TAG} · 洄星"
+          --notes-file "$NOTES"
