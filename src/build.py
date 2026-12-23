@@ -210,11 +210,32 @@ def main() -> None:
     js2 = patch_hooks(js2)
 
     css = (HERE / "probe.css").read_text(encoding="utf-8") if (HERE / "probe.css").exists() else ""
+    boot_css = (HERE / "boot.css").read_text(encoding="utf-8") if (HERE / "boot.css").exists() else ""
+    boot_js = (HERE / "boot.js").read_text(encoding="utf-8") if (HERE / "boot.js").exists() else ""
     probe = (HERE / "probe.js").read_text(encoding="utf-8") if (HERE / "probe.js").exists() else ""
     if css:
         css = strip_css_comments(css)
         if "/*" in css:
             raise SystemExit("probe.css still has comments after stripping")
+    if boot_css:
+        boot_css = strip_css_comments(boot_css)
+        if "/*" in boot_css:
+            raise SystemExit("boot.css still has comments after stripping")
+        css = css + "\n" + boot_css
+    if boot_js:
+        boot_js = strip_js_line_comments(boot_js)
+        if "/*" in boot_js:
+            raise SystemExit("boot.js still has block comments after stripping")
+        if "</script" in boot_js:
+            raise SystemExit("boot.js must not contain </script")
+        if "__PG_BOOT_MASK__" not in boot_js:
+            raise SystemExit("boot.js is missing the __PG_BOOT_MASK__ placeholder")
+        mask = (ASSETS / "boot-earth.b64.txt").read_text(encoding="ascii").strip()
+        if len(mask) != 5400:
+            raise SystemExit(f"boot earth mask length {len(mask)} != 5400")
+        boot_js = boot_js.replace("'__PG_BOOT_MASK__'", "'" + mask + "'")
+        if "__PG_BOOT_MASK__" in boot_js:
+            raise SystemExit("boot.js mask placeholder not replaced")
     if probe:
         probe = strip_js_line_comments(probe)
         if "/*" in probe:
@@ -237,6 +258,17 @@ def main() -> None:
     out = html[:a] + js2 + html[b:]
     if css:
         out = out.replace("</style>", "\n" + css + "\n</style>", 1)
+    if boot_js:
+        old_boot = '<div id="boot"><div>洄 星</div><small>P E L A G I A</small><i></i></div>'
+        new_boot = (
+            '<div id="boot"><div class="pg-boot-inner">'
+            '<div class="pg-boot-stage"><canvas id="pg-boot-earth" width="96" height="96" aria-hidden="true"></canvas></div>'
+            '<div class="pg-boot-brand"><small>P E L A G I A</small></div>'
+            '<div class="pg-boot-load"><div class="pg-boot-meta"><span id="pg-boot-label">正在唤醒星球</span>'
+            '<b id="pg-boot-pct">0%</b></div><div class="pg-boot-cells" id="pg-boot-cells"></div></div>'
+            '</div></div>'
+        )
+        out = must_replace(out, old_boot, new_boot + '<script id="pg-boot">' + boot_js + "</script>")
     if probe:
         out = out.replace("</body>", '<script id="pg-probe">' + probe + "</script>\n</body>", 1)
 

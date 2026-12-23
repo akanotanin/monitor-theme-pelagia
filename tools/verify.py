@@ -100,24 +100,63 @@ def main() -> int:
     check("#brand .pg-bsite-box{min-width:0;max-width:min(44vw,520px,calc(100vw - 410px))}" in s,
           "long site titles stay clear of the top-right toolbar at 701px+")
     check("no3dNote.hidden = open" in s and "body.pg-no3d #space" in s, "no-WebGL fallback hides the 3D page and keeps a reopen note")
-    check("S.no3d && no3dNote ? no3dNote.querySelector('button') : document.getElementById('explore')" in s and
-          "已改用探针列表展示" in s, "no-WebGL close returns focus to the reopen note button")
+    check("if (S.no3d && no3dNote) b = no3dNote.querySelector('button');" in s and "已改用探针列表展示" in s, "no-WebGL close returns focus to the reopen note button")
     check("hasOwnProperty.call(d, 'site_name')" in s and "else if (hasSn) localStorage.removeItem(SITE_KEY)" in s,
           "cached site title clears when the hub empties site_name")
     check("S.listFilter" not in s and "(a.online && a.metrics) ? 0 : 1" in s and "fleetHealth" not in s and "pg-rail" not in s and "pg-flat" not in s,
           "1.0.1 probe list order kept; 1.1.0 fleet rail / risk filter / flat board removed")
     check("wasNode && !(opts && opts.keepSelection)" in s and "const wasDetail = S.listView === 'detail'" in s and "IC.info" in s, "deselect on closing node panel/detail card; distinct about icon")
     check("function openNodeEntry()" in s and "htmlNodes" not in s and "PANELS.nodes" not in s, "left nav item 1 opens overlay list or selected-node survey (no duplicate list)")
-    check("data-detail-locate" in s and "function locateInPlanet(" in s and "完整详情" in s and "历史走势" not in s, "plan A: locate-in-planet button + left detail button renamed")
+    check("data-detail-locate" not in s and "pg-locate" not in s and "在星球上定位" not in s and "完整详情" in s and "历史走势" not in s, "detail locate button removed; left detail button renamed")
     check("节点年鉴" not in s and "S.hist" not in s, "old chronicle panel removed")
-    check("id = 'pg-status'" in s and "function updateStatusPill(" in s and "function placeStatusPill(" in s, "fleet status pill on home")
+    bootm = re.search(r"var b64 = '([A-Za-z0-9+/=]+)'", s)
+    check(bool(bootm) and len(bootm.group(1)) == 5400,
+          "pixel-Earth boot mask embedded (180x90 x 2bit = 5400 base64 chars)")
+    check('id="pg-boot-earth"' in s and 'id="pg-boot"' in s and "正在唤醒星球" in s and "即将进入轨道" in s,
+          "pixel-Earth boot loader markup, script and stage labels present")
+    check('<div id="boot"><div>洄 星</div>' not in s and 'id="pg-boot-cells"' in s,
+          "old text-only boot markup removed from the loading screen")
+    check("function renderFleet(" in s and "id = 'pg-fleet'" in s and "pg-frow" in s and "服务器列表" in s and "SERVER LIST" in s,
+          "right-hand fleet rail (server info column) present")
+    check("function nodeHealth(" in s and "function fleetFilterMatch(" in s and "data-pgfleet-list" in s and "筛选服务器…" in s,
+          "fleet rail cards, health dots and live filter present")
+    check("data-pg-globe-toggle" not in s and "pg-globe-solo" not in s and "setGlobeSolo" not in s and "pg-solo" not in s,
+          "duplicate in-rail fullscreen toggle removed; immersive view handles full-globe mode")
+    check("cam.setViewOffset = function" in s and "S.globeShift" in s,
+          "camera view offset shifts the globe into the left column")
+    check("buildFleetRail();" in s and "pelagia:globe_solo" in s and "removeItem('pelagia:globe_solo')" in s,
+          "fleet rail wired at planet boot; stale solo preference cleaned up")
+    check(".pg-dash.is-detail{max-height:min(95vh,900px)}" in s and ".pg-dash-detail::-webkit-scrollbar{display:none" in s and "scrollbar-width:none" in s,
+          "detail view fits desktop viewport and hides its scrollbar")
+    check(".pg-fleet-list{flex:1;min-height:0;overflow-y:auto" in s and ".pg-fleet-list::-webkit-scrollbar{display:none" in s and "scrollbar-width:none" in s,
+          "server list keeps wheel/touch scrolling but hides its scrollbar")
+    check("function pauseGlobeAuto(" in s and "function resumeGlobeAuto(" in s and "S.autoPaused" in s and "resumeGlobeAuto();" in s,
+          "globe auto-rotation pauses while focusing a node and resumes when selection clears")
+    check("function openFleetDetail(" in s and "function backToFleet(" in s and "function renderRailDetail(" in s and "data-pgfleet-detail-back" in s and "pg-fdetail-body" in s,
+          "master-detail: server detail opens inside the right server-list rail and returns with the back button")
+    check("S.fleetDetail" in s and "pg-detail-open" in s and ".pg-fdetail-body{flex:1;min-height:0;overflow-y:auto" in s and "body.pg-detail-open.pg-split{--pg-fleet-w:" in s,
+          "rail detail state widens the right column, keeps the globe visible and scrolls without a scrollbar")
+    check("if (S.fleetDetail) { e.stopPropagation(); e.preventDefault(); backToFleet(); return; }" in s and "if (S.fleetDetail) { backToFleet(); return; }" in s,
+          "Esc and selection clearing exit the rail detail back to the list")
+    check("function shouldAutoResume(" in s and "function scheduleAutoResume(" in s and "S.autoWanted" in s and "scheduleAutoResume(420)" in s and "scheduleAutoResume(1800)" in s,
+          "auto-rotation resumes after wheel zoom-out / drag end; explicit A toggle is respected")
+    check("pg-fdetail-kicker" in s and "NODE PROFILE" in s and "系统读数" in s and "pg-fdetail-credit" in s and ".pg-fdetail-body [data-pgdetail-facts]::before" in s,
+          "refined rail-detail design matched to theme (kicker, glass facts card, summary tiles, chart cards)")
+    check(".pg-lat{margin-top:12px}" in s and ".pg-fdetail-body .pg-lat{margin-top:10px}" in s,
+          "latency card spacing matches the resource tab gap below the time-range chips")
+    check(re.search(r"if \(on\) \{\s+renderFleet\(true\);\s+\}", s) is not None,
+          "mobile server-list drawer opens without auto-focusing the search input (no keyboard pop)")
+    check("id = 'pg-status'" not in s and "#hud nav,#transport,#tools,#pg-status{display:none!important}" in s,
+          "legacy HUD chrome removed (left nav, bottom transport, status pill, right tools)")
     check("id = 'pg-news'" in s and "function tickerItems(" in s and "pg-nav-badge" in s and "function updateNavBadge(" in s, "probe event ticker + alert nav badge")
     check("function clusterHealth(" in s and "hlth-bad" in s and "function detailSummaryHtml(" in s and "延迟峰值" in s and "可用率" in s, "star health dots + detail probe summary")
     check("#news{display:none!important}" in s and "sp.textContent = '生态'" in s, "original chronicle hidden; 干预 renamed 生态")
     check(".pg-summary{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 2px}" in s, "detail summary chips keep breathing room below facts grid")
     check("function cardFlow(" in s and "pg-pflow" in s and "本月流量" in s, "card traffic row under disk")
-    check("Tab 探针列表" in s and "data-pghint-tab" in s, "bottom-right hint mentions Tab probe list")
-    check("没有定位到城市，无法近地观察" in s and "clusterOfNode(node.id) ? '<button type=\"button\" class=\"pg-locate\"" in s, "round3 QA: no-geo nodes hide locate and explain on dive")
+    check("Tab 探针列表" not in s and "data-pghint-tab" not in s and "e.key === 'Tab'" not in s, "Tab probe-list entry removed; details open from fleet cards")
+    check("#hud #help{display:none!important}" in s and "pg-fchev" in s, "help (?) icon removed; fleet cards show an expand chevron")
+    check("pg-fleet-fab" in s and "pg-mobile-fleet" in s and "data-pgfleet-close" in s, "narrow screens reach the fleet rail from a floating button")
+    check("没有定位到城市，无法近地观察" in s and "pg-locate" not in s, "locate button removed from detail; no-geo dive fallback kept")
     check("function setListVisible(" in s and "aria-hidden" in s and "inert" in s and "pg-note-kb" in s and "if (S.listOpen) {" in s, "round2 QA: overlay inert/aria-hidden, modal key blocking, phone-only copy")
     check("function countryZh(" in s and "_regionZh.of(c)" in s and "读取节点失败" in s and "JSON.parse(t)" in s and "S.panel === 'nodes'" not in s, "round1 QA: friendly API errors, alerts retry state, localized country names")
     for needle, what in [
@@ -128,9 +167,7 @@ def main() -> int:
         ("pg-tip", "hover member tooltip"),
         ("pg-leader", "leader lines"),
         ("EXPAND_ALT", "near-zoom auto expansion"),
-        ("function toggleList()", "probe list toggle"),
-        ("id = 'pg-list'", "probe list layer"),
-        ("e.key === 'Tab'", "Tab shortcut"),
+        ("id = 'pg-list'", "probe list layer (no-WebGL fallback)"),
         ("pg-dash-head", "probe dashboard modal"),
         ("pg-pcard", "probe dashboard cards"),
         ("pg-dash-credit", "credit line inside the sheet"),
@@ -140,7 +177,6 @@ def main() -> int:
         ("function htmlAlerts()", "alerts panel (expiry + instability)"),
         ("function openNodeDetail(id)", "overlay detail view"),
         ("pg-chart-grid", "detail chart grid"),
-        ("data-list-back", "overlay back button"),
         ("function trackTransitions()", "live transition log"),
         ("pg-alert-row", "alert rows"),
         ("function nodeNet(id)", "three-carrier latency summary"),
@@ -158,7 +194,7 @@ def main() -> int:
     preview_sizes = {
         "preview.png": (2880, 1800),
         "preview-home.png": (2880, 2200),
-        "preview-list.png": (2880, 2200),
+        "preview-boot.png": (2880, 2200),
         "preview-detail.png": (2880, 2200),
         "preview-latency.png": (2880, 2200),
         "preview-mobile-list.png": (780, 1688),

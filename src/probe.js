@@ -12,6 +12,7 @@
   const FLAGS = __PG_FLAGS__;
   const PLACE_NAMES = __PG_PLACENAMES__;
   const SITE_KEY = 'pelagia:site_name';
+  const FLEET_BREAK = 980;
 
   /* ---------------- format helpers ---------------- */
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -64,6 +65,9 @@
     radar: svg('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.2"/><path d="M12 12l6-6"/>', 17),
     gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.02A1.7 1.7 0 0 0 10.1 3.5V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.02a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03Z"/>', 22),
     info: svg('<circle cx="12" cy="12" r="8.6"/><path d="M12 11v5"/><path d="M12 7.7v.2"/>', 22),
+    search: svg('<circle cx="11" cy="11" r="6.4"/><path d="M15.9 15.9l4.3 4.3"/>', 16),
+    back: svg('<path d="M14.5 5.5L8 12l6.5 6.5"/>', 16),
+    server: svg('<rect x="4" y="4.5" width="16" height="6" rx="1.8"/><rect x="4" y="13.5" width="16" height="6" rx="1.8"/><path d="M7.2 7.5h.01M7.2 16.5h.01M10.5 7.5h6M10.5 16.5h6"/>', 16),
   };
 
   /* ---------------- geodata: node -> lat/lon + place name ---------------- */
@@ -146,6 +150,15 @@
     listOpen: false,
     listSig: '',
     no3d: false,
+    fleetFilter: '',
+    fleetSig: '',
+    autoPaused: false,
+    autoWanted: true,
+    dragOnCanvas: false,
+    fleetDetail: false,
+    railDetailSig: '',
+    layoutWide: false,
+    globeShift: 0,
   };
 
   let PG = null;
@@ -158,6 +171,14 @@
   let statusEl = null;
   let newsEl = null;
   let no3dNote = null;
+  let fleetEl = null;
+  let fleetListEl = null;
+  let fleetFilterEl = null;
+  let fleetClearEl = null;
+  let fleetCountEl = null;
+  let fleetFootEl = null;
+  let fleetDetailEl = null;
+  let fleetFabEl = null;
   const TICKER = { items: [], idx: 0, cur: null, key: '' };
   const shared = {};
 
@@ -1483,20 +1504,20 @@
   function htmlHelp() {
     const phone = window.innerWidth <= 700;
     const opText = phone
-      ? '点底部导航第 1 项「节点」（未选中节点时）打开悬浮的探针列表；探针后台在右上角齿轮按钮（新标签页打开 /admin/，仅授权网络可访问）；点任意卡片进入该节点的详情：九格信息、六张资源曲线与「网络延迟」页签（三网延迟 + 各探测点延迟曲线，1 小时 / 24 小时 / 7 天），列表卡片上也会直接显示三网延迟与丢包；详情表头的「在星球上定位」会关掉悬浮层、把镜头转向这台机器并打开原位观测。点左上返回或 × 关闭悬浮层；详情里点返回回到列表。'
-      : '按 1–5 打开左栏面板；按 Tab 键、或点左栏第 1 项「节点」（未选中节点时）开关悬浮的探针列表；探针后台在右上角齿轮按钮（新标签页打开 /admin/，仅授权网络可访问）；点任意卡片进入该节点的详情：九格信息、六张资源曲线与「网络延迟」页签（三网延迟 + 各探测点延迟曲线，1 小时 / 24 小时 / 7 天），列表卡片上也会直接显示三网延迟与丢包；详情表头的「在星球上定位」会关掉悬浮层、把镜头转向这台机器并打开左栏原位观测。左上返回或 Esc 回列表，再按 Esc 关闭。';
+      ? '右下角「列表」打开服务器列表；点任意卡片在该面板内进入这台机器的详情（点左上返回箭头回到列表）：九格信息、六张资源曲线与「网络延迟」页签（三网延迟 + 各探测点延迟曲线，1 小时 / 24 小时 / 7 天）；点详情右上 × 或列表右上 × 收起服务器列表。'
+      : '右侧是服务器列表：筛选框按名称、城市、系统或分组过滤，点任意卡片在这块右栏就地展开这台机器的详情（列表 ↔ 详情同栏切换，不遮挡地球）：九格信息、六张资源曲线与「网络延迟」页签（三网延迟 + 各探测点延迟曲线，1 小时 / 24 小时 / 7 天）；点左上返回箭头或 Esc 回到列表。右上角「沉浸观赏」（快捷键 H）会收起界面、把地球铺满整屏，再点「返回」或再按 H 退出；右上齿轮打开探针后台（新标签页打开 /admin/，仅授权网络可访问）。';
     return '<article>' +
       '<h3>一颗活着的真实地球</h3>' +
       '<p>' + (phone ? '单指拖动旋转，双指捏合缩放。轻点星标看节点，轻点地表看当地生态。' : '拖动星球旋转，滚轮向前靠近，点击地表读取当地生态；点击金色星标打开节点观测。按住 Shift 拖动，或按 T 斜看地平线。') + '</p>' +
-      '<p>左栏第一项「节点」：没有选中节点时打开探针列表悬浮层，选中节点后显示它的原位观测（「近地观察」拉近镜头，「完整详情」打开悬浮层的曲线与历史）；关闭观测面板或详情卡片会取消选中，标题恢复为站点名。第四项是到期预警与不稳定记录：按剩余天数排出的到期清单，以及依据近 24 小时历史桶算出的离线缺口、CPU 持续高负载与内存/磁盘高水位，外加本浏览器现场看到的掉线/恢复记录。</p>' +
+      '<p>点击金色星标会展开该城市的逐台名单并打开观测面板；关闭观测面板或详情会取消选中，标题恢复为站点名。左下角「探针事件」可点击直达对应节点或预警面板；预警面板收录到期提醒与近 24 小时不稳定记录。</p>' +
       '<h3>星标与节点</h3>' +
-      '<p>每台服务器按城市落点：一座城市一枚主星标，星标旁的数字徽标是这座城市里的服务器台数。悬停可看这台城市的名单；点击后镜头会平滑靠近，主星标展开成按台排列的小星标（细线指回城市），同时打开城市面板逐台选择；把镜头拉近到任何多台城市也会自动展开。暖金色 = 在线，绯红 = 离线，金中带红 = 部分在线。也可随时' + (phone ? '点底部导航第 1 项「节点」（未选中节点时）' : '用 Tab 键或左栏第 1 项（未选中节点时）') + '打开探针列表逐台查看。</p>' +
+      '<p>每台服务器按城市落点：一座城市一枚主星标，星标旁的数字徽标是这座城市里的服务器台数。悬停可看这座城市的名单；点击后镜头会平滑靠近，主星标展开成按台排列的小星标（细线指回城市），同时打开城市面板逐台选择；把镜头拉近到任何多台城市也会自动展开。暖金色 = 在线，绯红 = 离线，金中带红 = 部分在线。也可在右侧服务器列表（手机右下角「列表」）逐台查看与筛选。</p>' +
       '<h3>让星球继续演化</h3>' +
-      '<p>「生态」里的雨水、干旱、播种、林火、鹿群、狐狸、珊瑚与鱼群都会真的改变这颗星球；「图层」可以切换温度、湿度、森林、积雪等观测色，以及昼夜与云雨。底部时间条控制演化速度。</p>' +
+      '<p>观测图层、生态干预（雨水、干旱、播种、林火、鹿群、狐狸、珊瑚与鱼群）、昼夜与云雨、时间倍速仍在星球上运行，快捷键照常可用。</p>' +
       '<h3>探针优先</h3>' +
-      '<p>品牌下方是实时状态胶囊（在线数 / 平均延迟 / 实时推送或轮询），点击打开探针列表；左下角「探针事件」会轮播离线/恢复、到期、流量 ≥80%、丢包 ≥5% 与高延迟节点，点击直达对应节点或预警面板；「预警」有异常时会亮起数字角标。星标旁的圆点颜色表示网络健康（按城市平均）：绿 = 正常，金 = 延迟 ≥180ms 或平均丢包 >1%，红 = 平均丢包 ≥5% 或延迟 ≥250ms（离线仍为珊瑚红）。节点详情九格下方还有「可用率 / 延迟均值 / 延迟峰值 / 丢包」探测概览。</p>' +
+      '<p>右侧服务器列表顶部显示在线／离线计数与筛选框；卡片状态点颜色表示网络健康（按该机平均值）：绿 = 正常，金 = 延迟 ≥180ms 或平均丢包 >1%，红 = 平均丢包 ≥5% 或延迟 ≥250ms（离线为珊瑚红）。左下角「探针事件」轮播离线／恢复、到期、流量 ≥80%、丢包 ≥5% 与高延迟节点，点击直达对应节点或预警面板。节点详情九格下方还有「可用率 / 延迟均值 / 延迟峰值 / 丢包」探测概览。</p>' +
       '<h3>操作</h3>' +
-      '<p>右上是声音、无界面照片、沉浸观赏、全屏、探针后台与本手册；右侧竖排是返回轨道、自动环绕、俯视/斜视与缩放。' + opText + '</p>' +
+      '<p>右上是声音、无界面照片、沉浸观赏与探针后台（「?」帮助按钮已收起，快捷键仍可用）。' + opText + '</p>' +
       '<p class="desc">只读取探针公开接口的数据；不需要登录，也不请求任何外部服务。</p>' +
       '</article>';
   }
@@ -1566,7 +1587,7 @@
     const wasCity = S.panel === 'city';
     const wasNode = S.panel === 'node';
     S.panel = '';
-    if (wasCity) { S.expandedCluster = ''; S.cityKey = ''; }
+    if (wasCity) { S.expandedCluster = ''; S.cityKey = ''; resumeGlobeAuto(); }
     if (wasNode && !(opts && opts.keepSelection)) clearSelection();
   }
 
@@ -1583,6 +1604,42 @@
   }
 
   /* ---------------- node selection ---------------- */
+  function pauseGlobeAuto() {
+    try {
+      if (!PG || !PG.view) return;
+      if (PG.view.auto) { S.autoPaused = true; PG.view.auto = false; }
+    } catch (e) { /* ignore */ }
+  }
+
+  function resumeGlobeAuto() {
+    if (!S.autoPaused) return;
+    S.autoPaused = false;
+    try { if (PG && PG.view) PG.view.auto = true; } catch (e) { /* ignore */ }
+  }
+
+  let autoResumeTimer = 0;
+
+  function shouldAutoResume() {
+    if (!PG || !PG.view || S.no3d) return false;
+    if (!S.autoWanted || S.autoPaused || S.fleetDetail || S.listOpen || S.panel) return false;
+    const ap = document.getElementById('panel');
+    if (ap && !ap.hidden) return false;
+    try { return PG.view.alt >= PG.view.homeDist * 0.9; } catch (e) { return false; }
+  }
+
+  function scheduleAutoResume(delay) {
+    clearTimeout(autoResumeTimer);
+    autoResumeTimer = setTimeout(function () {
+      autoResumeTimer = 0;
+      if (!shouldAutoResume()) return;
+      try { if (PG && PG.view && !PG.view.auto) PG.view.auto = true; } catch (e) { /* ignore */ }
+    }, delay);
+  }
+
+  function syncAutoWanted() {
+    try { if (PG && PG.view) S.autoWanted = !!PG.view.auto; } catch (e) { /* ignore */ }
+  }
+
   function clusterOfNode(id) {
     const m = S.members.get(String(id));
     if (m) return S.clusters.get(m.cluster) || null;
@@ -1594,13 +1651,14 @@
     const c = S.clusters.get(key);
     if (!c) return;
     if (c.nodes.length === 1) { selectNode(c.nodes[0].id); return; }
+    if (S.fleetDetail) backToFleet();
     S.expandedCluster = key;
     S.cityKey = key;
     S.touched = true;
     S.hover = null; S.hoverNode = null;
     if (tipEl) { S.tipKey = ''; tipEl.classList.add('hidden'); }
     try {
-      PG.view.auto = false;
+      pauseGlobeAuto();
       PG.view.goto(c.dir, Math.min(PG.view.alt, 15.2), PG.view.tilt);
       if (c.dir.dot(PG.state.f.sun) < 0.2) PG.state.sunMode = 'day';
     } catch (e) { /* ignore */ }
@@ -1611,6 +1669,7 @@
     opts = opts || {};
     const node = nodeById(id);
     if (!node) return;
+    if (S.fleetDetail && !opts.fromDetail && String(S.detail.nodeId || '') !== String(id)) { openFleetDetail(id); return; }
     S.selected = String(id);
     S.hover = null; S.hoverNode = null;
     if (tipEl) { S.tipKey = ''; tipEl.classList.add('hidden'); }
@@ -1619,7 +1678,7 @@
       S.expandedCluster = c.key;
       if (opts.fly !== false) {
         try {
-          PG.view.auto = false;
+          pauseGlobeAuto();
           PG.view.goto(c.dir, Math.min(PG.view.alt, PG.view.homeDist * 0.46), PG.view.tilt);
           if (c.dir.dot(PG.state.f.sun) < 0.2) PG.state.sunMode = 'day';
         } catch (e) { /* ignore */ }
@@ -1628,10 +1687,13 @@
     for (const m of S.members.values()) m.labelEl.classList.toggle('sel', m.id === String(id));
     for (const k of S.clusters.values()) k.labelEl.classList.toggle('sel', k.nodes.length === 1 && String(k.nodes[0].id) === String(id));
     applyTitle();
+    renderFleet(false);
+    syncFleetSel(true);
     if (opts.panel !== false) openPanel('node');
   }
 
   function clearSelection() {
+    if (S.fleetDetail) { backToFleet(); return; }
     S.selected = null;
     S.hover = null; S.hoverNode = null;
     S.expandedCluster = '';
@@ -1640,7 +1702,9 @@
     for (const m of S.members.values()) m.labelEl.classList.remove('sel');
     for (const c of S.clusters.values()) c.labelEl.classList.remove('sel');
     applyTitle();
+    renderFleet(false);
     if (S.panel === 'node') closePanel({ keepSelection: true });
+    resumeGlobeAuto();
   }
 
   function diveToSelected(id) {
@@ -1648,7 +1712,7 @@
     if (!c) { notice('这台节点还没有定位到城市，无法近地观察'); return; }
     closePanel({ keepSelection: true });
     try {
-      PG.view.auto = false;
+      pauseGlobeAuto();
       PG.view.goto(c.dir, 2.55, 0.81);
       if (c.dir.dot(PG.state.f.sun) < 0.2) PG.state.sunMode = 'day';
     } catch (e) { /* ignore */ }
@@ -1846,6 +1910,10 @@
     trackTransitions();
     syncClusters();
     if (S.loaded) fitInitialView();
+    if (S.fleetDetail) {
+      if (S.detail.nodeId != null && nodeById(S.detail.nodeId)) refreshDetailLive();
+      else backToFleet();
+    }
     if (S.listOpen && S.listView === 'detail') refreshDetailLive();
     else renderList(false);
     if (S.panel === 'alerts') renderPanel(false);
@@ -1862,6 +1930,7 @@
     updateNavBadge();
     updateTicker();
     applyTitle();
+    renderFleet(false);
   }
 
   const BACK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>';
@@ -2051,11 +2120,10 @@
 
   function overlayHead(view, titleHtml, sum, extra) {
     return '<div class="pg-dash-head">' +
-      (view === 'detail' ? '<button type="button" class="pg-dash-back" data-list-back title="返回列表" aria-label="返回列表">' + BACK_ICON + '</button>' : '') +
       '<b class="pg-dash-title">' + titleHtml + '</b>' +
       '<span class="pg-dash-sum" data-pglist-meta>' + esc(sum || '') + '</span>' +
       (extra || '') +
-      '<button type="button" class="pg-dash-x" data-list-close title="关闭（Tab / Esc）" aria-label="关闭">✕</button>' +
+      '<button type="button" class="pg-dash-x" data-list-close title="关闭（Esc）" aria-label="关闭">✕</button>' +
       '</div>';
   }
 
@@ -2140,6 +2208,357 @@
       const card = body.querySelector('.pg-pcard[data-pgcard="' + String(focusId).replace(/"/g, '') + '"]');
       if (card) { try { card.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
     }
+  }
+
+  /* ---------------- fleet rail (right column: server status list) ---------------- */
+  function nodeHealth(n) {
+    if (!n.online) return 'off';
+    const net = nodeNet(n.id);
+    let latSum = 0, latN = 0, lossSum = 0, lossN = 0;
+    if (net && net.avg != null) { latSum += net.avg; latN++; }
+    for (const cell of (net && net.cells) || []) if (cell.lossVal != null) { lossSum += cell.lossVal; lossN++; }
+    const lat = latN ? latSum / latN : null;
+    const loss = lossN ? lossSum / lossN : null;
+    if ((loss != null && loss >= 5) || (lat != null && lat >= 250)) return 'bad';
+    if ((loss != null && loss > 1) || (lat != null && lat >= 180)) return 'warn';
+    if (lat != null || loss != null) return 'ok';
+    return 'on';
+  }
+
+  function fleetFilterMatch(n) {
+    const q = String(S.fleetFilter || '').trim().toLowerCase();
+    if (!q) return true;
+    const reg = regionOf(n);
+    const hay = [n.name, n.group, n.public_remark, n.os, n.arch, n.virt, n.country, countryZh(n.country),
+      reg && reg.label, reg && reg.city, n.cpu_cores ? n.cpu_cores + ' 核' : ''].filter(Boolean).join(' ').toLowerCase();
+    const words = q.split(' ');
+    for (const w of words) if (w && hay.indexOf(w) < 0) return false;
+    return true;
+  }
+
+  function fleetFilteredNodes() {
+    const all = listNodesSorted();
+    if (!String(S.fleetFilter || '').trim()) return all;
+    return all.filter(fleetFilterMatch);
+  }
+
+  function fleetRowHtml(n) {
+    const m = n.metrics || {};
+    const live = !!n.online && !!n.metrics;
+    const on = !!n.online;
+    const memTotal = Number(n.mem_total || m.mem_total) || 0;
+    const diskTotal = Number(n.disk_total || m.disk_total) || 0;
+    const cpuP = live ? Math.max(0, Math.min(100, Math.round(Number(m.cpu) || 0))) : null;
+    const memP = live && memTotal ? pctOf(m.mem_used, memTotal) : null;
+    const diskP = live && diskTotal ? pctOf(m.disk_used, diskTotal) : null;
+    const osName = osShort(n.os);
+    const sys = [osName === '未知系统' ? '' : osName, String(n.arch || '').toUpperCase()].filter(Boolean).join(' · ');
+    const health = nodeHealth(n);
+    const chips = [];
+    if (n.group) chips.push('<span class="pg-fchip grp" title="分组">' + esc(n.group) + '</span>');
+    if (n.public_remark) chips.push('<span class="pg-fchip note" title="' + esc(n.public_remark) + '">' + esc(n.public_remark) + '</span>');
+    const exp = expiryInfo(n);
+    if (exp && exp.days <= 30) {
+      const tt = exp.days < 0 ? '已过期 ' + (-exp.days) + ' 天' : (exp.days === 0 ? '今天到期' : '还有 ' + exp.days + ' 天到期');
+      chips.push('<span class="pg-fchip exp ' + (exp.days <= 7 ? 'bad' : 'warn') + '" title="到期 ' + esc(n.expires_at || '') + '">' + esc(tt) + '</span>');
+    }
+    let used = isNum(n.month_used) ? n.month_used : (isNum(m.month_used) ? m.month_used : null);
+    if (used == null && isNum(n.month_rx) && isNum(n.month_tx)) used = n.month_rx + n.month_tx;
+    const limit = isNum(n.traffic_limit) && n.traffic_limit > 0 ? n.traffic_limit : 0;
+    const tbase = Number(n.traffic_base) > 0 ? Number(n.traffic_base) : 1024;
+    let flow = '';
+    if (limit && used != null) {
+      const fp = Math.round(used / limit * 100);
+      const fc = fp >= 95 ? 'bad' : (fp >= 80 ? 'warn' : '');
+      flow = '<em class="pg-fflow' + (fc ? ' ' + fc : '') + '" title="本月流量 ' + esc(fmtBytes(used, tbase)) + ' / ' + esc(fmtBytes(limit, tbase)) + '">流量 ' + fp + '%</em>';
+    }
+    const metrics = '<span class="pg-fmetrics">' +
+      '<span>CPU<b>' + (live && cpuP != null ? cpuP + '%' : '—') + '</b></span>' +
+      '<span>RAM<b>' + (live && memP != null ? memP + '%' : '—') + '</b></span>' +
+      '<span>DISK<b>' + (live && diskP != null ? diskP + '%' : '—') + '</b></span>' + flow +
+      '</span>';
+    const rate = function (v) { return (live && v != null && isFinite(v)) ? fmtRate(v) : '—'; };
+    const bytes = function (v) { return (live && v != null && isFinite(v)) ? fmtBytes(v) : '—'; };
+    const io = '<span class="pg-fio"><span>↑ ' + rate(m.net_tx) + '</span><span>↓ ' + rate(m.net_rx) + '</span>' +
+      '<em title="今日流量">今日 ↓' + bytes(n.day_rx) + ' ↑' + bytes(n.day_tx) + '</em></span>';
+    const lat = latencyRowHtml(n);
+    const state = on ? '在线' : (n.last_seen_ago != null ? '离线 ' + fmtAgo(n.last_seen_ago) : '离线');
+    const tip = n.name + ' · ' + state + (sys ? ' · ' + sys : '') + (live && m.uptime != null ? ' · 已运行 ' + fmtUptime(m.uptime) : '');
+    const sel = S.selected != null && String(S.selected) === String(n.id);
+    return '<button type="button" class="pg-frow' + (on ? '' : ' off') + (sel ? ' sel' : '') + '" data-pgfleet="' + esc(n.id) + '" title="点开 ' + esc(tip) + '">' +
+      '<span class="pg-frow-top"><i class="pg-fdot hlth-' + health + '"></i><b class="pg-fname">' + esc(n.name) + '</b>' +
+      '<span class="pg-fos">' + esc(sys || '—') + '</span>' + flagHtml(n.country) +
+      '<span class="pg-fchev" aria-hidden="true">›</span></span>' +
+      (chips.length ? '<span class="pg-fmeta">' + chips.join('') + '</span>' : '') +
+      metrics + io + lat + '</button>';
+  }
+
+  function fleetListHtml(nodes) {
+    if (!nodes.length) {
+      let msg;
+      const q = String(S.fleetFilter || '').trim();
+      if (q) msg = '没有匹配「' + q + '」的服务器';
+      else if (!S.nodes.length) msg = S.error ? ('读取节点失败 · ' + S.error) : (S.loaded ? '监控后端里还没有节点' : '正在读取节点…');
+      else msg = '没有匹配的服务器';
+      const retry = (S.error && !q) ? ' <button type="button" class="pg-fleet-retry" data-pgfleet-retry>重试</button>' : '';
+      return '<div class="pg-fleet-empty">' + esc(msg) + retry + '</div>';
+    }
+    return nodes.map(fleetRowHtml).join('');
+  }
+
+  function fleetCountsHtml() {
+    if (!S.loaded && !S.nodes.length) return '<span class="pg-fleet-wait">' + (S.error ? '读取失败' : '读取中…') + '</span>';
+    const total = S.nodes.length;
+    const on = S.nodes.filter(function (n) { return n.online; }).length;
+    const off = total - on;
+    return '<span class="pg-fc-on"><i></i><b>' + on + '</b> 在线</span><span class="pg-fc-sep">|</span>' +
+      '<span class="pg-fc-off' + (off ? '' : ' zero') + '"><i></i><b>' + off + '</b> 离线</span>';
+  }
+
+  function fleetFootHtml() {
+    const now = new Date();
+    const clock = pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds());
+    let rx = 0, tx = 0, nlive = 0;
+    for (const n of S.nodes) {
+      if (n.online && n.metrics) {
+        rx += Number(n.metrics.net_rx) || 0;
+        tx += Number(n.metrics.net_tx) || 0;
+        nlive++;
+      }
+    }
+    return '<span class="pg-fleet-live' + (S.wsOpen ? '' : ' poll') + '"><i></i>' + (S.wsOpen ? '实时推送' : '轮询') + '</span>' +
+      '<span class="pg-fleet-sep">|</span><span class="pg-fleet-clock">' + clock + '</span>' +
+      '<span class="pg-fleet-sep">|</span><span class="pg-fleet-io" title="全网实时速率">↑ ' + (nlive ? fmtRate(tx) : '—') + ' ↓ ' + (nlive ? fmtRate(rx) : '—') + '</span>';
+  }
+
+  function fleetSig() {
+    return [listSig(), S.fleetFilter || '', S.selected == null ? '' : S.selected, S.loaded ? 1 : 0, S.error || '', S.wsOpen ? 1 : 0].join('~');
+  }
+
+  function renderFleet(force) {
+    if (!fleetEl || !fleetListEl) return;
+    if (S.fleetDetail) return;
+    const sig = fleetSig();
+    if (!force && sig === S.fleetSig) return;
+    S.fleetSig = sig;
+    const nodes = fleetFilteredNodes();
+    const keep = fleetListEl.scrollTop;
+    const active = document.activeElement;
+    let focusId = null;
+    if (active && fleetListEl.contains(active) && active.closest) {
+      const row = active.closest('.pg-frow');
+      if (row) focusId = row.dataset.pgfleet;
+    }
+    fleetListEl.innerHTML = fleetListHtml(nodes);
+    fleetListEl.scrollTop = keep;
+    if (focusId != null) {
+      const row = fleetListEl.querySelector('.pg-frow[data-pgfleet="' + String(focusId).replace(/"/g, '') + '"]');
+      if (row) { try { row.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    }
+    if (fleetCountEl) fleetCountEl.innerHTML = fleetCountsHtml();
+    if (fleetFootEl) fleetFootEl.innerHTML = fleetFootHtml();
+    if (fleetClearEl) fleetClearEl.hidden = !(fleetFilterEl && fleetFilterEl.value);
+  }
+
+  function syncFleetSel(scroll) {
+    if (!fleetEl) return;
+    const sel = S.selected != null ? String(S.selected) : null;
+    const rows = fleetEl.querySelectorAll('.pg-frow');
+    let target = null;
+    for (const r of rows) {
+      const on = sel != null && r.dataset.pgfleet === sel;
+      r.classList.toggle('sel', on);
+      if (on) target = r;
+    }
+    if (target && scroll && fleetListEl) {
+      const lr = fleetListEl.getBoundingClientRect();
+      const rr = target.getBoundingClientRect();
+      if (rr.top < lr.top + 4 || rr.bottom > lr.bottom - 4) {
+        try { target.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  function updateFleetClock() {
+    if (fleetFootEl) fleetFootEl.innerHTML = fleetFootHtml();
+  }
+
+  function buildFleetRail() {
+    fleetEl = document.createElement('aside');
+    fleetEl.id = 'pg-fleet';
+    fleetEl.className = 'pg-fleet';
+    fleetEl.setAttribute('aria-label', '服务器列表');
+    fleetEl.innerHTML = '<div class="pg-fleet-head">' +
+      '<div class="pg-fleet-ttl"><span class="pg-fleet-kicker">SERVER LIST</span><b class="pg-fleet-name">服务器列表</b></div>' +
+      '<div class="pg-fleet-hside"><div class="pg-fleet-counts" data-pgfleet-counts></div>' +
+      '<button type="button" class="pg-fleet-close" data-pgfleet-close title="收起" aria-label="收起服务器列表">✕</button></div>' +
+      '</div>' +
+      '<label class="pg-fleet-search">' + IC.search +
+      '<input id="pg-fleet-filter" type="search" placeholder="筛选服务器…" autocomplete="off" spellcheck="false" aria-label="筛选服务器">' +
+      '<button type="button" class="pg-fleet-clear" data-pgfleet-clear hidden title="清空筛选" aria-label="清空筛选">✕</button></label>' +
+      '<div class="pg-fleet-list" data-pgfleet-list></div>' +
+      '<div class="pg-fleet-foot" data-pgfleet-foot></div>' +
+      '<div class="pg-fdetail" data-pgfleet-detail hidden></div>';
+    document.body.appendChild(fleetEl);
+    fleetListEl = fleetEl.querySelector('[data-pgfleet-list]');
+    fleetFilterEl = fleetEl.querySelector('#pg-fleet-filter');
+    fleetClearEl = fleetEl.querySelector('[data-pgfleet-clear]');
+    fleetCountEl = fleetEl.querySelector('[data-pgfleet-counts]');
+    fleetFootEl = fleetEl.querySelector('[data-pgfleet-foot]');
+    fleetDetailEl = fleetEl.querySelector('[data-pgfleet-detail]');
+
+    fleetFabEl = document.createElement('button');
+    fleetFabEl.type = 'button';
+    fleetFabEl.id = 'pg-fleet-fab';
+    fleetFabEl.className = 'pg-fleet-fab';
+    fleetFabEl.setAttribute('aria-label', '服务器列表');
+    fleetFabEl.innerHTML = IC.server + '<span>列表</span>';
+    document.body.appendChild(fleetFabEl);
+  }
+
+  function wireFleet() {
+    if (fleetEl) {
+      fleetEl.addEventListener('click', function (e) {
+        const t = e.target;
+        if (!t || !t.closest) return;
+        if (t.closest('[data-pgfleet-detail-back]')) {
+          e.stopPropagation();
+          backToFleet();
+          return;
+        }
+        if (t.closest('[data-detail-tab]')) {
+          e.stopPropagation();
+          detailSetTab(t.closest('[data-detail-tab]').dataset.detailTab === 'lat' ? 'lat' : 'res');
+          return;
+        }
+        if (t.closest('[data-detail-ping-retry]')) {
+          e.stopPropagation();
+          loadDetailPing();
+          return;
+        }
+        if (t.closest('[data-detail-range]')) {
+          e.stopPropagation();
+          detailSetRange(Number(t.closest('[data-detail-range]').dataset.detailRange));
+          return;
+        }
+        if (t.closest('[data-pgfleet-close]')) {
+          e.stopPropagation();
+          if (S.fleetDetail) backToFleet();
+          document.body.classList.remove('pg-mobile-fleet');
+          if (fleetEl) fleetEl.setAttribute('aria-hidden', 'true');
+          if (fleetFabEl) { try { fleetFabEl.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
+          return;
+        }
+        if (t.closest('[data-pgfleet-clear]')) {
+          e.stopPropagation();
+          if (fleetFilterEl) { fleetFilterEl.value = ''; try { fleetFilterEl.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
+          S.fleetFilter = '';
+          renderFleet(true);
+          return;
+        }
+        if (t.closest('[data-pgfleet-retry]')) {
+          e.stopPropagation();
+          refreshNodes();
+          return;
+        }
+        const row = t.closest('.pg-frow');
+        if (row && row.dataset.pgfleet != null) {
+          e.stopPropagation();
+          openNodeDetail(row.dataset.pgfleet);
+        }
+      });
+    }
+    if (fleetFilterEl) {
+      fleetFilterEl.addEventListener('input', function () {
+        S.fleetFilter = fleetFilterEl.value || '';
+        renderFleet(true);
+      });
+      fleetFilterEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          if (fleetFilterEl.value) {
+            fleetFilterEl.value = '';
+            S.fleetFilter = '';
+            renderFleet(true);
+          } else {
+            try { fleetFilterEl.blur(); } catch (err) { /* ignore */ }
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          const first = fleetListEl ? fleetListEl.querySelector('.pg-frow') : null;
+          if (first && first.dataset.pgfleet != null) openNodeDetail(first.dataset.pgfleet);
+        }
+      });
+    }
+    if (fleetFabEl) {
+      fleetFabEl.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const on = !document.body.classList.contains('pg-mobile-fleet');
+        if (!on && S.fleetDetail) backToFleet();
+        document.body.classList.toggle('pg-mobile-fleet', on);
+        if (fleetEl) {
+          if (on) fleetEl.removeAttribute('aria-hidden');
+          else fleetEl.setAttribute('aria-hidden', 'true');
+        }
+        if (on) {
+          renderFleet(true);
+        }
+      });
+    }
+    if (fleetDetailEl) {
+      fleetDetailEl.addEventListener('pointerover', function (e) {
+        if (!S.fleetDetail || S.detail.tab !== 'lat') return;
+        const ch = e.target && e.target.closest ? e.target.closest('.pg-chip[data-task]') : null;
+        const tv = ch ? String(ch.dataset.task) : null;
+        if (S.latHi !== tv) {
+          S.latHi = tv;
+          try { drawLatencyChart(); } catch (err) { /* ignore */ }
+        }
+      });
+      fleetDetailEl.addEventListener('pointerleave', function () {
+        if (S.latHi != null) {
+          S.latHi = null;
+          if (S.fleetDetail && S.detail.tab === 'lat') { try { drawLatencyChart(); } catch (err) { /* ignore */ } }
+        }
+      });
+    }
+  }
+
+  function updateGlobeLayout() {
+    let wide = false;
+    try { wide = window.matchMedia('(min-width:' + FLEET_BREAK + 'px)').matches; } catch (e) { wide = (window.innerWidth || 0) >= FLEET_BREAK; }
+    S.layoutWide = wide;
+    document.body.classList.toggle('pg-split', wide);
+    if (wide) document.body.classList.remove('pg-mobile-fleet');
+    else if (S.fleetDetail) document.body.classList.add('pg-mobile-fleet');
+    let shift = 0;
+    if (wide && fleetEl && fleetEl.offsetWidth > 0) {
+      const r = fleetEl.getBoundingClientRect();
+      if (r.width > 0) shift = Math.max(0, (window.innerWidth - (r.left - 14)) / 2);
+    }
+    S.globeShift = shift;
+    if (fleetEl) {
+      if (wide || document.body.classList.contains('pg-mobile-fleet')) fleetEl.removeAttribute('aria-hidden');
+      else fleetEl.setAttribute('aria-hidden', 'true');
+    }
+    placeStatusPill();
+  }
+
+  function patchCameraOffset() {
+    if (!PG || !PG.camera || PG.camera.__pgOffset) return;
+    const cam = PG.camera;
+    const orig = cam.setViewOffset;
+    if (typeof orig !== 'function') return;
+    cam.setViewOffset = function (fullW, fullH, x, y, w, h) {
+      let add = 0;
+      if (S.globeShift > 0) {
+        const hud = document.getElementById('hud');
+        if (!hud || !hud.classList.contains('away')) add = S.globeShift;
+      }
+      return orig.call(this, fullW, fullH, x + add, y, w, h);
+    };
+    cam.__pgOffset = true;
   }
 
   /* ---------------- overlay detail view (niwatori-style) ---------------- */
@@ -2247,45 +2666,121 @@
     }).join('') + '</div>';
   }
 
+  function detailContentHtml(node) {
+    const r = detailRange();
+    if (S.detail.status === 'error') {
+      return '<div class="pg-dash-empty">读取历史失败：' + esc(S.detail.error || '未知错误') +
+        ' <button type="button" class="action" data-detail-range="' + S.detail.hours + '">重试</button></div>';
+    }
+    if (!S.detail.data) {
+      return '<div class="pg-dash-empty">正在读取 ' + esc(node.name) + ' 的探针数据…</div>';
+    }
+    const pts = S.detail.data.metrics || [];
+    const panels = detailPanels(node, pts);
+    const tab = S.detail.tab === 'lat' ? 'lat' : 'res';
+    const tabsHtml = '<div class="pg-tabs">' +
+      '<button type="button" class="pg-tab' + (tab === 'res' ? ' on' : '') + '" data-detail-tab="res" aria-pressed="' + (tab === 'res') + '">资源</button>' +
+      '<button type="button" class="pg-tab' + (tab === 'lat' ? ' on' : '') + '" data-detail-tab="lat" aria-pressed="' + (tab === 'lat') + '">网络延迟</button>' +
+      '</div>';
+    let main;
+    if (tab === 'lat') {
+      main = latencySectionHtml(r);
+    } else {
+      main = '<div class="pg-chart-grid">' + panels.map(function (p, i) {
+        const lg = p.lines.length < 2 ? '' : '<span class="pg-cl">' + p.lines.map(function (l) { return '<i style="background:' + l.color + '"></i>' + esc(l.name); }).join('') + '</span>';
+        return '<section class="pg-cpanel"><h5><span>' + esc(p.title) + '</span>' + lg + '</h5><canvas id="pg-dch' + i + '" width="720" height="170" role="img" aria-label="' + esc(p.title) + '"></canvas></section>';
+      }).join('') + '</div>' +
+        '<p class="pg-note">' + (pts.length ? '最近 ' + esc(r.label) + ' · 每格 ' + esc(fmtStep(pts)) + (S.me && S.me.history_days ? ' · 探针最多保留 ' + S.me.history_days + ' 天' : '') : '这个时间窗里没有历史桶') + '</p>';
+    }
+    return '<div data-pgdetail-facts>' + detailFacts(node) + '</div>' + detailSummaryHtml(node) + tabsHtml +
+      '<div class="pg-ranges">' + RANGES.map(function (x) {
+        return '<button type="button" class="pg-rng' + (x.hours === S.detail.hours ? ' on' : '') + '" data-detail-range="' + x.hours + '">' + esc(x.label) + '</button>';
+      }).join('') + '</div>' + main;
+  }
+
   function detailLayerHtml() {
     const node = nodeById(S.detail.nodeId);
     if (!node) return listLayerHtml();
-    const r = detailRange();
-    let body = '';
-    if (S.detail.status === 'error') {
-      body = '<div class="pg-dash-empty">读取历史失败：' + esc(S.detail.error || '未知错误') +
-        ' <button type="button" class="action" data-detail-range="' + S.detail.hours + '">重试</button></div>';
-    } else if (!S.detail.data) {
-      body = '<div class="pg-dash-empty">正在读取 ' + esc(node.name) + ' 的探针数据…</div>';
-    } else {
-      const pts = S.detail.data.metrics || [];
-      const panels = detailPanels(node, pts);
-      const tab = S.detail.tab === 'lat' ? 'lat' : 'res';
-      const tabsHtml = '<div class="pg-tabs">' +
-        '<button type="button" class="pg-tab' + (tab === 'res' ? ' on' : '') + '" data-detail-tab="res" aria-pressed="' + (tab === 'res') + '">资源</button>' +
-        '<button type="button" class="pg-tab' + (tab === 'lat' ? ' on' : '') + '" data-detail-tab="lat" aria-pressed="' + (tab === 'lat') + '">网络延迟</button>' +
-        '</div>';
-      let main;
-      if (tab === 'lat') {
-        main = latencySectionHtml(r);
-      } else {
-        main = '<div class="pg-chart-grid">' + panels.map(function (p, i) {
-          const lg = p.lines.length < 2 ? '' : '<span class="pg-cl">' + p.lines.map(function (l) { return '<i style="background:' + l.color + '"></i>' + esc(l.name); }).join('') + '</span>';
-          return '<section class="pg-cpanel"><h5><span>' + esc(p.title) + '</span>' + lg + '</h5><canvas id="pg-dch' + i + '" width="720" height="170" role="img" aria-label="' + esc(p.title) + '"></canvas></section>';
-        }).join('') + '</div>' +
-          '<p class="pg-note">' + (pts.length ? '最近 ' + esc(r.label) + ' · 每格 ' + esc(fmtStep(pts)) + (S.me && S.me.history_days ? ' · 探针最多保留 ' + S.me.history_days + ' 天' : '') : '这个时间窗里没有历史桶') + '</p>';
-      }
-      body = '<div data-pgdetail-facts>' + detailFacts(node) + '</div>' + detailSummaryHtml(node) + tabsHtml +
-        '<div class="pg-ranges">' + RANGES.map(function (x) {
-          return '<button type="button" class="pg-rng' + (x.hours === S.detail.hours ? ' on' : '') + '" data-detail-range="' + x.hours + '">' + esc(x.label) + '</button>';
-        }).join('') + '</div>' + main;
-    }
-    const locateBtn = clusterOfNode(node.id) ? '<button type="button" class="pg-locate" data-detail-locate="' + esc(node.id) + '" title="在星球上定位" aria-label="在星球上定位">' + IC.pin + '<span class="pg-lt">在星球上定位</span></button>' : '';
     return '<div class="pg-dash is-detail" role="dialog" aria-modal="true" aria-label="' + esc(node.name) + ' 详情">' +
-      overlayHead('detail', flagHtml(node.country) + '<span class="pg-dash-name">' + esc(node.name) + '</span>', '', locateBtn) +
-      '<div class="pg-dash-detail" data-pgdetail>' + body + '</div>' +
+      overlayHead('detail', flagHtml(node.country) + '<span class="pg-dash-name">' + esc(node.name) + '</span>', '', '') +
+      '<div class="pg-dash-detail" data-pgdetail>' + detailContentHtml(node) + '</div>' +
       '<p class="pg-dash-credit">Theme: Pelagia · for Monitor.</p>' +
       '</div>';
+  }
+
+  function railDetailHtml() {
+    const node = nodeById(S.detail.nodeId);
+    if (!node) return '';
+    const bits = [node.online ? '在线' : '离线'];
+    const cz = countryZh(node.country);
+    if (cz) bits.push(cz);
+    const m = node.metrics || {};
+    if (node.online && m.uptime != null) bits.push('已运行 ' + fmtUptime(m.uptime));
+    const statusDot = node.online ? 'ok' : 'off';
+    return '<div class="pg-fdetail-head">' +
+      '<button type="button" class="pg-fdetail-back" data-pgfleet-detail-back title="返回服务器列表 (Esc)" aria-label="返回服务器列表">' + IC.back + '</button>' +
+      '<div class="pg-fdetail-title">' +
+      '<span class="pg-fdetail-kicker">NODE PROFILE</span>' +
+      '<span class="pg-fdetail-nameline">' + flagHtml(node.country) + '<span class="pg-fdetail-name" title="' + esc(node.name) + '">' + esc(node.name) + '</span></span>' +
+      '<span class="pg-fdetail-sub"><i class="pg-fdot hlth-' + statusDot + '"></i>' + bits.map(function (x) { return esc(x); }).join('<em>·</em>') + '</span>' +
+      '</div>' +
+      '<div class="pg-fdetail-act">' +
+      '<button type="button" class="pg-fleet-close" data-pgfleet-close title="收起" aria-label="收起服务器列表">✕</button></div>' +
+      '</div>' +
+      '<div class="pg-fdetail-body" data-pgfleet-dbody>' + detailContentHtml(node) +
+      '<p class="pg-fdetail-credit"><i>✦</i><span>Theme: Pelagia · for Monitor.</span><i>✦</i></p></div>';
+  }
+
+  function renderRailDetail(force) {
+    if (!fleetDetailEl) return;
+    if (!S.fleetDetail) { fleetDetailEl.hidden = true; return; }
+    const sig = detailSig();
+    if (!force && sig === S.railDetailSig) return;
+    S.railDetailSig = sig;
+    const active = document.activeElement;
+    let focusSel = '';
+    if (active && fleetDetailEl.contains(active)) {
+      if (active.hasAttribute('data-detail-tab')) focusSel = '[data-detail-tab="' + active.getAttribute('data-detail-tab') + '"]';
+      else if (active.hasAttribute('data-detail-range')) focusSel = '[data-detail-range="' + active.getAttribute('data-detail-range') + '"]';
+      else if (active.hasAttribute('data-detail-ping-retry')) focusSel = '[data-detail-ping-retry]';
+      else if (active.hasAttribute('data-pgfleet-detail-back')) focusSel = '[data-pgfleet-detail-back]';
+    }
+    const oldBody = fleetDetailEl.querySelector('[data-pgfleet-dbody]');
+    const keep = oldBody ? oldBody.scrollTop : 0;
+    fleetDetailEl.innerHTML = railDetailHtml();
+    fleetDetailEl.hidden = false;
+    const nb = fleetDetailEl.querySelector('[data-pgfleet-dbody]');
+    if (nb) nb.scrollTop = keep;
+    try { drawDetailCharts(); } catch (e) { /* ignore */ }
+    if (focusSel) {
+      const el = fleetDetailEl.querySelector(focusSel);
+      if (el) { try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    }
+  }
+
+  function detailSetTab(tab) {
+    tab = tab === 'lat' ? 'lat' : 'res';
+    if (tab === S.detail.tab) return;
+    S.detail.tab = tab;
+    S.latHi = null;
+    S.detailSig = '';
+    if (S.fleetDetail) renderRailDetail(true);
+    else renderOverlay(true);
+    if (tab === 'lat' && (!S.detail.ping || S.detail.ping.status === 'idle')) loadDetailPing();
+  }
+
+  function detailSetRange(hours) {
+    const r = RANGES.find(function (z) { return z.hours === hours; });
+    if (!r) return;
+    if (r.hours !== S.detail.hours) {
+      S.detail.hours = r.hours;
+      S.detail.points = r.points;
+      S.detail.data = null;
+      S.detail.ping = null;
+      S.detail.pingReq++;
+      S.detailSig = '';
+    }
+    loadDetail();
   }
 
   function latencyTaskList(ping, probes) {
@@ -2684,18 +3179,32 @@
     const sig = detailSig();
     if (!force && sig === S.detailSig) return;
     S.detailSig = sig;
+    const active = document.activeElement;
+    let focusSel = '';
+    if (active && listEl.contains(active)) {
+      if (active.hasAttribute('data-detail-tab')) focusSel = '[data-detail-tab="' + active.getAttribute('data-detail-tab') + '"]';
+      else if (active.hasAttribute('data-detail-range')) focusSel = '[data-detail-range="' + active.getAttribute('data-detail-range') + '"]';
+      else if (active.hasAttribute('data-detail-ping-retry')) focusSel = '[data-detail-ping-retry]';
+      else focusSel = '[data-list-close]';
+    }
     const old = listEl.querySelector('[data-pgdetail]');
     const keep = old ? old.scrollTop : 0;
     listEl.innerHTML = detailLayerHtml();
     const nd = listEl.querySelector('[data-pgdetail]');
     if (nd) nd.scrollTop = keep;
     drawDetailCharts();
+    if (focusSel) {
+      const el = listEl.querySelector(focusSel) || listEl.querySelector('[data-list-close]');
+      if (el) { try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    }
   }
 
   function refreshDetailLive() {
-    if (!S.listOpen || S.listView !== 'detail') return;
+    if (!S.listOpen && !S.fleetDetail) return;
+    if (!S.fleetDetail && S.listView !== 'detail') return;
     const node = nodeById(S.detail.nodeId);
-    const el = listEl.querySelector('[data-pgdetail-facts]');
+    const root = (S.fleetDetail && fleetDetailEl) ? fleetDetailEl : listEl;
+    const el = root ? root.querySelector('[data-pgdetail-facts]') : null;
     if (!node || !el) return;
     const sig = detailFactsSig(node);
     if (sig === S.detailFactsSig) return;
@@ -2710,7 +3219,8 @@
     S.detail.status = 'loading'; S.detail.error = '';
     if (!S.detail.ping) loadDetailPing();
     S.detailSig = '';
-    if (S.listOpen && S.listView === 'detail') renderOverlay(true);
+    if (S.fleetDetail && S.detail.nodeId === id) renderRailDetail(true);
+    else if (S.listOpen && S.listView === 'detail') renderOverlay(true);
     try {
       const d = await api('/nodes/' + encodeURIComponent(id) + '/metrics?hours=' + S.detail.hours + '&points=' + S.detail.points + '&series=metrics', 20000);
       if (reqId !== S.detail.reqId || S.detail.nodeId !== id) return;
@@ -2722,7 +3232,8 @@
       S.detail.error = (e && e.message) || '读取失败';
       S.detail.data = null;
     }
-    if (S.listOpen && S.listView === 'detail' && S.detail.nodeId === id) renderOverlay(true);
+    if (S.fleetDetail && S.detail.nodeId === id) renderRailDetail(true);
+    else if (S.listOpen && S.listView === 'detail' && S.detail.nodeId === id) renderOverlay(true);
   }
 
   async function loadDetailPing() {
@@ -2730,7 +3241,8 @@
     if (id == null) return;
     const reqId = ++S.detail.pingReq;
     S.detail.ping = { status: 'loading', data: null, error: '' };
-    if (S.listOpen && S.listView === 'detail') renderOverlay(true);
+    if (S.fleetDetail && S.detail.nodeId === id) renderRailDetail(true);
+    else if (S.listOpen && S.listView === 'detail') renderOverlay(true);
     try {
       const d = await api('/nodes/' + encodeURIComponent(id) + '/metrics?hours=' + S.detail.hours + '&points=' + S.detail.points + '&series=ping', 20000);
       if (reqId !== S.detail.pingReq || S.detail.nodeId !== id) return;
@@ -2739,22 +3251,62 @@
       if (reqId !== S.detail.pingReq || S.detail.nodeId !== id) return;
       S.detail.ping = { status: 'error', data: null, error: (e && e.message) || '读取失败' };
     }
-    if (S.listOpen && S.listView === 'detail' && S.detail.nodeId === id) renderOverlay(true);
+    if (S.fleetDetail && S.detail.nodeId === id) renderRailDetail(true);
+    else if (S.listOpen && S.listView === 'detail' && S.detail.nodeId === id) renderOverlay(true);
   }
 
-  function locateInPlanet(id) {
+  function openFleetDetail(id) {
     const node = nodeById(id);
-    if (!node) return;
-    if (S.no3d) return;
-    closeList();
-    selectNode(id, { panel: true });
-    if (clusterOfNode(id)) notice('已定位到 ' + node.name);
-    else notice(node.name + ' 没有城市坐标，已在左栏显示观测');
+    if (!node || S.no3d) return;
+    if (S.listOpen) closeList();
+    if (S.panel) closePanel({ keepSelection: true });
+    S.fleetDetail = true;
+    S.lastCardId = String(id);
+    document.body.classList.add('pg-detail-open');
+    if (S.layoutWide) document.body.classList.remove('pg-mobile-fleet');
+    else document.body.classList.add('pg-mobile-fleet');
+    if (fleetEl) { fleetEl.classList.add('is-detail'); fleetEl.removeAttribute('aria-hidden'); }
+    if (fleetDetailEl) fleetDetailEl.hidden = false;
+    S.detail.nodeId = String(id);
+    S.detail.hours = 24; S.detail.points = 240;
+    S.detail.tab = 'res';
+    S.latHi = null;
+    S.detail.data = null; S.detail.status = 'loading'; S.detail.error = '';
+    S.detail.ping = null; S.detail.pingReq++;
+    S.detailSig = ''; S.detailFactsSig = ''; S.railDetailSig = '';
+    updateGlobeLayout();
+    selectNode(id, { panel: false, fromDetail: true });
+    renderRailDetail(true);
+    const backBtn = fleetDetailEl ? fleetDetailEl.querySelector('[data-pgfleet-detail-back]') : null;
+    if (backBtn) { try { backBtn.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    loadDetail();
+  }
+
+  function backToFleet() {
+    if (!S.fleetDetail) return;
+    S.fleetDetail = false;
+    S.latHi = null;
+    S.detail.nodeId = null; S.detail.data = null; S.detail.status = 'idle'; S.detail.reqId++;
+    S.detail.ping = null; S.detail.pingReq++;
+    S.detailSig = ''; S.railDetailSig = '';
+    document.body.classList.remove('pg-detail-open');
+    if (fleetEl) fleetEl.classList.remove('is-detail');
+    if (fleetDetailEl) { fleetDetailEl.hidden = true; fleetDetailEl.innerHTML = ''; }
+    clearSelection();
+    updateGlobeLayout();
+    renderFleet(true);
+    const want = S.lastCardId != null ? String(S.lastCardId).replace(/"/g, '') : null;
+    const row = (want != null && fleetListEl) ? fleetListEl.querySelector('.pg-frow[data-pgfleet="' + want + '"]') : null;
+    if (row) {
+      try { row.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      try { row.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+    }
   }
 
   function openNodeDetail(id) {
     const node = nodeById(id);
     if (!node) return;
+    if (!S.no3d) { openFleetDetail(id); return; }
     if (!listEl) return;
     if (!S.listOpen) {
       S.listOpen = true;
@@ -2773,8 +3325,8 @@
     S.detailSig = ''; S.detailFactsSig = '';
     listEl.innerHTML = detailLayerHtml();
     drawDetailCharts();
-    const back = listEl.querySelector('[data-list-back]');
-    if (back) { try { back.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    const closeBtn = listEl.querySelector('[data-list-close]');
+    if (closeBtn) { try { closeBtn.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
     selectNode(id, { panel: false });
     loadDetail();
   }
@@ -2831,6 +3383,7 @@
       for (const c of S.clusters.values()) { try { paintCluster(c); } catch (e) { /* ignore */ } }
       updateStatusPill();
       updateTicker();
+      renderFleet(false);
       if (S.listOpen && S.listView === 'list') renderList(false);
     }
     S.pingBusy = false;
@@ -2851,6 +3404,10 @@
     if (hud) {
       if (open) hud.setAttribute('inert', '');
       else hud.removeAttribute('inert');
+    }
+    if (fleetEl) {
+      if (open) fleetEl.setAttribute('inert', '');
+      else fleetEl.removeAttribute('inert');
     }
     if (no3dNote) no3dNote.hidden = open;
   }
@@ -2889,9 +3446,15 @@
     S.detail.nodeId = null; S.detail.data = null; S.detail.status = 'idle'; S.detail.reqId++;
     S.detail.ping = null; S.detail.pingReq++;
     setListVisible(false);
-    const b = S.no3d && no3dNote ? no3dNote.querySelector('button') : document.getElementById('explore');
-    if (b) { try { b.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
     if (wasDetail) clearSelection();
+    let b = null;
+    if (S.no3d && no3dNote) b = no3dNote.querySelector('button');
+    else if (fleetEl) {
+      const want = S.lastCardId != null ? String(S.lastCardId).replace(/"/g, '') : null;
+      b = (want != null && fleetListEl && fleetListEl.querySelector('.pg-frow[data-pgfleet="' + want + '"]')) || fleetFilterEl;
+    }
+    if (!b) b = document.getElementById('explore');
+    if (b) { try { b.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
   }
 
   function toggleList() { if (S.listOpen) closeList(); else openList(); }
@@ -2924,11 +3487,6 @@
     if (hs) {
       const spans = hs.querySelectorAll('span');
       if (spans.length >= 3) spans[spans.length - 1].textContent = '点击星标';
-      if (!hs.querySelector('[data-pghint-tab]')) {
-        const em = document.createElement('em'); em.textContent = '·';
-        const sp = document.createElement('span'); sp.textContent = 'Tab 探针列表'; sp.setAttribute('data-pghint-tab', '1');
-        hs.appendChild(em); hs.appendChild(sp);
-      }
     }
     // any pre-rendered "自然寻踪" strings in the top help tooltip text
     const helpBtn = document.getElementById('help');
@@ -3067,6 +3625,24 @@
     window.addEventListener('wheel', () => { S.touched = true; }, { capture: true, passive: true });
     window.addEventListener('keydown', () => { S.touched = true; }, true);
 
+    // auto-rotation is the resting state: wheel zoom / drag only pauses it, then it resumes
+    if (canvas) {
+      canvas.addEventListener('pointerdown', function (e) { if (e.button === 0) S.dragOnCanvas = true; }, true);
+      canvas.addEventListener('wheel', function () {
+        if (!S.no3d && S.autoWanted) scheduleAutoResume(420);
+      }, { capture: true, passive: true });
+    }
+    window.addEventListener('pointerup', function () {
+      if (!S.dragOnCanvas) return;
+      S.dragOnCanvas = false;
+      if (!S.no3d && S.autoWanted) scheduleAutoResume(1800);
+    }, true);
+    window.addEventListener('pointercancel', function () {
+      if (!S.dragOnCanvas) return;
+      S.dragOnCanvas = false;
+      if (!S.no3d && S.autoWanted) scheduleAutoResume(1800);
+    }, true);
+
     // pointer tracking (hover)
     if (!no3d) window.addEventListener('pointermove', (e) => {
       S.mouse = {
@@ -3103,14 +3679,12 @@
       const t = e.target;
       const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       if (e.key === 'Escape') {
-        if (S.listOpen) { e.stopPropagation(); e.preventDefault(); if (S.listView === 'detail') backToList(); else closeList(); return; }
+        if (S.fleetDetail) { e.stopPropagation(); e.preventDefault(); backToFleet(); return; }
+        if (S.listOpen) { e.stopPropagation(); e.preventDefault(); closeList(); return; }
         if (S.panel) { e.stopPropagation(); e.preventDefault(); closePanel(); }
         return;
       }
       if (typing) return;
-      if (e.key === 'Tab' && !e.shiftKey) {
-        e.stopPropagation(); e.preventDefault(); toggleList(); return;
-      }
       if (S.listOpen) {
         // modal open: don't let our nav shortcuts or the app's planet shortcuts fire behind it
         if (e.key !== ' ' && e.key !== 'Enter') e.stopPropagation();
@@ -3118,8 +3692,15 @@
       }
       if (no3d) return;
       const k = e.key.toLowerCase();
-      if (k === 'r') clearSelection();
-      else if (k === '1') { e.stopPropagation(); e.preventDefault(); openNodeEntry(); }
+      if (k === 'a') {
+        clearTimeout(autoResumeTimer);
+        S.autoPaused = false;
+        setTimeout(syncAutoWanted, 0);
+      } else if (k === 'r') {
+        clearTimeout(autoResumeTimer);
+        clearSelection();
+        setTimeout(syncAutoWanted, 0);
+      } else if (k === '1') { if (S.selected != null) { e.stopPropagation(); e.preventDefault(); openNodeEntry(); } }
       else if (k === '4') { e.stopPropagation(); e.preventDefault(); togglePanel('alerts'); }
       else if (k === '5') { e.stopPropagation(); e.preventDefault(); togglePanel('about'); }
       else if (e.key === '?') { e.stopPropagation(); e.preventDefault(); togglePanel('help'); }
@@ -3131,10 +3712,6 @@
         if (e.target === listEl) { closeList(); return; }
         const x = e.target.closest('[data-list-close]');
         if (x) { e.stopPropagation(); closeList(); return; }
-        const bk = e.target.closest('[data-list-back]');
-        if (bk) { e.stopPropagation(); backToList(); return; }
-        const lc = e.target.closest('[data-detail-locate]');
-        if (lc) { e.stopPropagation(); locateInPlanet(lc.dataset.detailLocate); return; }
         const tb = e.target.closest('[data-detail-tab]');
         if (tb) {
           e.stopPropagation();
@@ -3187,8 +3764,9 @@
     // sync when the panel gets closed from the outside (close button / app state changes)
     let pgResizeT = 0;
     window.addEventListener('resize', () => {
+      updateGlobeLayout();
       placeStatusPill();
-      if (!S.listOpen || S.listView !== 'detail') return;
+      if (!S.fleetDetail && (!S.listOpen || S.listView !== 'detail')) return;
       clearTimeout(pgResizeT);
       pgResizeT = setTimeout(() => { try { drawDetailCharts(); } catch (e) { /* ignore */ } }, 140);
     });
@@ -3209,6 +3787,7 @@
     patchPlaceNames(PG);
     T3 = PG.THREE;
     initShared();
+    patchCameraOffset();
 
     labelsEl = document.createElement('div');
     labelsEl.id = 'pg-labels';
@@ -3232,6 +3811,11 @@
     document.body.appendChild(listEl);
     setListVisible(false);
 
+    try { localStorage.removeItem('pelagia:globe_solo'); } catch (e) { /* ignore */ }
+    buildFleetRail();
+    wireFleet();
+    updateGlobeLayout();
+
     probeGroup = new T3.Group();
     probeGroup.name = 'probe-beacons';
     PG.group.add(probeGroup);
@@ -3244,11 +3828,6 @@
       newsEl.className = 'pg-news lv-none';
       newsEl.innerHTML = '<span class="signal"></span><span class="pg-news-head">探针事件</span><span class="pg-news-text"></span>';
       hudEl.appendChild(newsEl);
-      statusEl = document.createElement('button');
-      statusEl.type = 'button';
-      statusEl.id = 'pg-status';
-      statusEl.className = 'pg-status';
-      hudEl.appendChild(statusEl);
     }
 
     loadTransitions();
@@ -3267,7 +3846,16 @@
     } catch (e) { /* ignore */ }
 
     startLive();
+    renderFleet(true);
     setTimeout(placeStatusPill, 350);
+    try {
+      const mq = window.matchMedia('(min-width:' + FLEET_BREAK + 'px)');
+      if (mq.addEventListener) mq.addEventListener('change', function () { updateGlobeLayout(); });
+      else if (mq.addListener) mq.addListener(function () { updateGlobeLayout(); });
+    } catch (e) { /* ignore */ }
+    setInterval(function () {
+      if (fleetFootEl && document.body.classList.contains('pg-split')) updateFleetClock();
+    }, 1000);
     setInterval(function () {
       if (TICKER.items.length > 1) {
         TICKER.idx = (TICKER.idx + 1) % TICKER.items.length;
@@ -3322,12 +3910,16 @@
       openList: openList,
       closeList: closeList,
       openNodeEntry: openNodeEntry,
-      locateInPlanet: locateInPlanet,
       updateTicker: updateTicker,
       tickerItems: tickerItems,
       updateStatusPill: updateStatusPill,
       updateNavBadge: updateNavBadge,
       clusterHealth: clusterHealth,
+      renderFleet: renderFleet,
+      syncFleetSel: syncFleetSel,
+      updateGlobeLayout: updateGlobeLayout,
+      fleetFilteredNodes: fleetFilteredNodes,
+      nodeHealth: nodeHealth,
     };
   }
 

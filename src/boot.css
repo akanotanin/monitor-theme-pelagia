@@ -1,0 +1,22 @@
+/* —— 像素地球载入动画（替代原生 #boot 文字 + 光条） —— */
+#boot{background:radial-gradient(1100px 760px at 50% 42%,#0d1c31 0%,#081120 56%,#050b16 100%);overflow:hidden}
+#boot .pg-boot-inner{display:flex;flex-direction:column;align-items:center;justify-content:center;font:inherit;letter-spacing:0}
+#boot .pg-boot-stage{display:flex;align-items:center;justify-content:center;font-size:0;letter-spacing:0;line-height:0}
+#boot #pg-boot-earth{display:block;image-rendering:pixelated;image-rendering:crisp-edges;filter:drop-shadow(0 0 24px rgba(72,152,170,.2))}
+#boot .pg-boot-brand{display:flex;flex-direction:column;align-items:center;font-size:0;letter-spacing:0;margin-top:22px}
+#boot .pg-boot-brand span{font:36px/1.1 var(--serif,Georgia,serif);letter-spacing:10px;text-indent:10px;color:var(--gold,#f4d799)}
+#boot .pg-boot-brand small{font:10.5px/1 Georgia,serif;letter-spacing:5px;text-indent:5px;margin-top:0;color:#9fb4c7}
+#boot .pg-boot-load{display:flex;flex-direction:column;align-items:center;gap:9px;margin-top:26px;font-size:0;letter-spacing:0}
+#boot .pg-boot-meta{display:flex;align-items:baseline;justify-content:space-between;gap:18px;width:232px;max-width:70vw;font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1.1px;color:#93a9bd}
+#boot .pg-boot-meta b{font-weight:600;color:var(--mint,#75e1c4);letter-spacing:0;font-variant-numeric:tabular-nums}
+#boot .pg-boot-cells{display:flex;gap:3px;width:232px;max-width:70vw}
+#boot .pg-boot-cells span{display:block;flex:1;height:6px;border-radius:1px;background:rgba(125,160,190,.16);transition:background .16s}
+#boot .pg-boot-cells span.on{background:linear-gradient(90deg,#75e1c4,#8fd9c9);box-shadow:0 0 8px rgba(117,225,196,.35)}
+#boot.off #pg-boot-earth{filter:none}
+@media(max-width:560px){
+  #boot .pg-boot-brand span{font-size:28px;letter-spacing:8px;text-indent:8px}
+  #boot .pg-boot-load{margin-top:20px}
+}
+@media(prefers-reduced-motion:reduce){
+  #boot .pg-boot-cells span{transition:none}
+}
