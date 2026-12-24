@@ -262,10 +262,12 @@ def main() -> None:
         old_boot = '<div id="boot"><div>洄 星</div><small>P E L A G I A</small><i></i></div>'
         new_boot = (
             '<div id="boot"><div class="pg-boot-inner">'
-            '<div class="pg-boot-stage"><canvas id="pg-boot-earth" width="96" height="96" aria-hidden="true"></canvas></div>'
-            '<div class="pg-boot-brand"><small>P E L A G I A</small></div>'
+            '<div class="pg-boot-stage"><canvas id="pg-boot-earth" aria-hidden="true"></canvas>'
+            '<canvas id="pg-boot-fx" aria-hidden="true"></canvas></div>'
+            '<div class="pg-boot-brand"><span>PELAGIA</span><em><u></u><b>\u2726</b><u></u></em></div>'
             '<div class="pg-boot-load"><div class="pg-boot-meta"><span id="pg-boot-label">正在唤醒星球</span>'
-            '<b id="pg-boot-pct">0%</b></div><div class="pg-boot-cells" id="pg-boot-cells"></div></div>'
+            '<b id="pg-boot-pct">0%</b></div>'
+            '<div class="pg-boot-track"><em id="pg-boot-bar"></em><b id="pg-boot-star">\u2726</b></div></div>'
             '</div></div>'
         )
         out = must_replace(out, old_boot, new_boot + '<script id="pg-boot">' + boot_js + "</script>")

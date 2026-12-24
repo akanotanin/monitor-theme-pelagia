@@ -111,11 +111,15 @@ def main() -> int:
     check("节点年鉴" not in s and "S.hist" not in s, "old chronicle panel removed")
     bootm = re.search(r"var b64 = '([A-Za-z0-9+/=]+)'", s)
     check(bool(bootm) and len(bootm.group(1)) == 5400,
-          "pixel-Earth boot mask embedded (180x90 x 2bit = 5400 base64 chars)")
-    check('id="pg-boot-earth"' in s and 'id="pg-boot"' in s and "正在唤醒星球" in s and "即将进入轨道" in s,
-          "pixel-Earth boot loader markup, script and stage labels present")
-    check('<div id="boot"><div>洄 星</div>' not in s and 'id="pg-boot-cells"' in s,
-          "old text-only boot markup removed from the loading screen")
+          "boot land mask embedded (180x90 x 2bit = 5400 base64 chars)")
+    check('id="pg-boot-earth"' in s and 'id="pg-boot-fx"' in s and 'id="pg-boot"' in s and "正在唤醒星球" in s and "即将进入轨道" in s,
+          "globe boot loader markup, script and stage labels present")
+    check("getContext('webgl'" in s and "precision highp float" in s and "rotY(spin) * rotZ(0.41)" in s,
+          "WebGL boot globe shader (rotating lit Earth, clouds, rim, orbit rings) present")
+    check("function initFallback2d" in s and "function drawSpark" in s and "CITIES" in s,
+          "boot globe keeps a canvas-2D fallback and gilded city-star overlay")
+    check('<div id="boot"><div>洄 星</div>' not in s and 'id="pg-boot-cells"' not in s and 'pg-boot-track' in s and 'pg-boot-brand' in s,
+          "old text-only boot and pixel progress cells removed from the loading screen")
     check("function renderFleet(" in s and "id = 'pg-fleet'" in s and "pg-frow" in s and "服务器列表" in s and "SERVER LIST" in s,
           "right-hand fleet rail (server info column) present")
     check("function nodeHealth(" in s and "function fleetFilterMatch(" in s and "data-pgfleet-list" in s and "筛选服务器…" in s,

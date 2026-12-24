@@ -2,7 +2,7 @@
   "name": "pelagia",
   "short": "pelagia",
   "description": "会演化的真实地球探针主题：地球在左、服务器列表在右，每台服务器是一枚落在真实城市上的星标；首屏状态、探针事件、三网延迟与节点详情都在同一屏里。",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": "akanotanin",
   "url": "https://github.com/akanotanin/monitor-theme-pelagia"
 }
